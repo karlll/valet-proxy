@@ -94,13 +94,12 @@ or pending permission looks like a dead proxy; spike S1).
   upstream gives 502, a timeout 504, both in OpenAI error format.
 - `/v1/models` lists the upstream models.
 
-**Decisions needed.**
-
-- Does `/v1/models` filter by the client's allowlist before M2 exists? Recommended: no
-  filtering in M1; M2 adds it with the allowlist.
-- How `valet token new` updates config: print the `[[client]]` block to paste
-  (recommended) or edit the file in place.
-- Upstream connect and overall timeouts.
+**Decisions:** settled on 2026-12-03: D22 (`/v1/models` unfiltered, query passed
+through), D23 (`valet token new` prints a block; `valet_` + 64 hex), D24 (timeouts
+10 s / 600 s / 120 s idle), D25 (SDK check script + demo). OpenRouter's Responses API is
+stateless (`store: true` and `previous_response_id` get a 400), so it is forwarded like
+chat and the README says to resend the conversation. Detailed plan:
+[`plans/m1.md`](plans/m1.md).
 
 ## M2: controls
 
