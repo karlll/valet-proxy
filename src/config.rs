@@ -1,0 +1,622 @@
+//! Loading and validating `valet.toml`.
+//!
+//! The schema is the M0 subset of the PRD's (see `docs/plans/m0.md`, "Configuration").
+//! Unknown keys are an error (`deny_unknown_fields`), so a config written for a later
+//! milestone fails to load instead of running without the rules it asks for.
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use axum::http::HeaderName;
+use serde::Deserialize;
+use url::Url;
+
+/// Default upstream: OpenRouter's OpenAI-compatible API.
+pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+/// Default `[cors].allow_headers` (decision D8): what browser clients may send. The
+/// `x-stainless-*` names are those the OpenAI JS SDK sends on chat and Responses calls
+/// (`openai` 7.69.0). Allowing a header here does not mean it is forwarded upstream.
+pub const DEFAULT_ALLOW_HEADERS: &[&str] = &[
+    "authorization",
+    "content-type",
+    "x-stainless-arch",
+    "x-stainless-helper-method",
+    "x-stainless-lang",
+    "x-stainless-os",
+    "x-stainless-package-version",
+    "x-stainless-retry-count",
+    "x-stainless-runtime",
+    "x-stainless-runtime-version",
+    "x-stainless-timeout",
+];
+
+/// Default `[cors].expose_headers`: response headers a page may read.
+pub const DEFAULT_EXPOSE_HEADERS: &[&str] =
+    &["retry-after", "x-ratelimit-remaining", "x-ratelimit-reset"];
+
+/// Default `[cors].max_age_seconds`.
+pub const DEFAULT_MAX_AGE_SECONDS: u32 = 600;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub listen: Vec<Listen>,
+    pub upstream: Upstream,
+    #[serde(default)]
+    pub cors: Cors,
+    #[serde(default)]
+    pub client: Vec<Client>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listen {
+    pub address: SocketAddr,
+    /// Accepted `Host` header values (F11), compared lowercased.
+    pub hosts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upstream {
+    #[serde(default = "default_base_url")]
+    pub base_url: Url,
+    pub key_env: Option<String>,
+    pub key_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Cors {
+    /// Allowed origins, exact `scheme://host[:port]` strings (S11).
+    pub origins: Vec<String>,
+    pub allow_headers: Vec<String>,
+    pub expose_headers: Vec<String>,
+    pub max_age_seconds: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    pub name: String,
+    /// Hex SHA-256 of the client's proxy token; stored lowercase after validation.
+    pub token_sha256: String,
+}
+
+impl Default for Cors {
+    fn default() -> Self {
+        Cors {
+            origins: Vec::new(),
+            allow_headers: DEFAULT_ALLOW_HEADERS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            expose_headers: DEFAULT_EXPOSE_HEADERS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            max_age_seconds: DEFAULT_MAX_AGE_SECONDS,
+        }
+    }
+}
+
+fn default_base_url() -> Url {
+    Url::parse(DEFAULT_BASE_URL).expect("default base URL is valid")
+}
+
+/// Why a config could not be loaded. Every variant names the file.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read config file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid config file {path}: {message}")]
+    Parse { path: PathBuf, message: String },
+    #[error("invalid config file {path}: {source}")]
+    Invalid {
+        path: PathBuf,
+        source: ValidationError,
+    },
+}
+
+/// A rule broken by a parsed config: `key` names the offending key, such as
+/// `client[1].name` or `cors.origins[0]`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{key}`: {message}")]
+pub struct ValidationError {
+    pub key: String,
+    pub message: String,
+}
+
+fn invalid(key: impl Into<String>, message: impl Into<String>) -> ValidationError {
+    ValidationError {
+        key: key.into(),
+        message: message.into(),
+    }
+}
+
+/// Read, parse and validate the config file at `path`.
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut config = parse(&text).map_err(|message| ConfigError::Parse {
+        path: path.to_owned(),
+        message,
+    })?;
+    config.validate().map_err(|source| ConfigError::Invalid {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(config)
+}
+
+/// Parse TOML into a `Config` without validating it. The error message names the key
+/// and position, as the `toml` crate reports them.
+pub fn parse(text: &str) -> Result<Config, String> {
+    toml::from_str(text).map_err(|e| e.to_string().trim_end().to_owned())
+}
+
+impl Config {
+    /// Enforce the load-time rules (`docs/architecture.md` § 4, M0 part) and normalize
+    /// case where comparisons are case-insensitive.
+    pub fn validate(&mut self) -> Result<(), ValidationError> {
+        self.validate_listen()?;
+        self.validate_upstream()?;
+        self.validate_cors()?;
+        self.validate_clients()
+    }
+
+    fn validate_listen(&mut self) -> Result<(), ValidationError> {
+        match self.listen.len() {
+            0 => return Err(invalid("listen", "exactly one [[listen]] is required")),
+            1 => {}
+            _ => {
+                return Err(invalid(
+                    "listen",
+                    "only one [[listen]] is supported until M3 (further listeners)",
+                ));
+            }
+        }
+        let l = &mut self.listen[0];
+        if l.address.ip().is_unspecified() {
+            return Err(invalid(
+                "listen[0].address",
+                format!(
+                    "{} listens on every interface; use a specific address such as 127.0.0.1",
+                    l.address
+                ),
+            ));
+        }
+        if l.hosts.is_empty() {
+            return Err(invalid(
+                "listen[0].hosts",
+                format!(
+                    "at least one accepted Host value is required, e.g. [\"{}\"]",
+                    l.address
+                ),
+            ));
+        }
+        for (i, h) in l.hosts.iter_mut().enumerate() {
+            if h.trim().is_empty() || h.chars().any(|c| c.is_whitespace() || c == '/') {
+                return Err(invalid(
+                    format!("listen[0].hosts[{i}]"),
+                    format!("{h:?} is not a host[:port] value"),
+                ));
+            }
+            *h = h.to_ascii_lowercase();
+        }
+        Ok(())
+    }
+
+    fn validate_upstream(&self) -> Result<(), ValidationError> {
+        let u = &self.upstream;
+        if !matches!(u.base_url.scheme(), "http" | "https") {
+            return Err(invalid("upstream.base_url", "must be an http or https URL"));
+        }
+        if !u.base_url.username().is_empty() || u.base_url.password().is_some() {
+            return Err(invalid(
+                "upstream.base_url",
+                "must not contain credentials; the key is read from key_env or key_file",
+            ));
+        }
+        match (&u.key_env, &u.key_file) {
+            (None, None) => Err(invalid(
+                "upstream",
+                "one of key_env or key_file is required",
+            )),
+            (Some(_), Some(_)) => Err(invalid("upstream", "set only one of key_env and key_file")),
+            (Some(name), None) if name.trim().is_empty() => Err(invalid(
+                "upstream.key_env",
+                "must name an environment variable",
+            )),
+            (None, Some(path)) if path.as_os_str().is_empty() => {
+                Err(invalid("upstream.key_file", "must be a file path"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn validate_cors(&mut self) -> Result<(), ValidationError> {
+        let mut seen = HashSet::new();
+        for (i, o) in self.cors.origins.iter().enumerate() {
+            let key = format!("cors.origins[{i}]");
+            check_origin(o).map_err(|m| invalid(&key, m))?;
+            if !seen.insert(o.clone()) {
+                return Err(invalid(key, format!("{o:?} is listed twice")));
+            }
+        }
+        for (field, list) in [
+            ("allow_headers", &mut self.cors.allow_headers),
+            ("expose_headers", &mut self.cors.expose_headers),
+        ] {
+            for (i, h) in list.iter_mut().enumerate() {
+                *h = h.to_ascii_lowercase();
+                // `*` is a legal header-name character, but in CORS lists it is a
+                // wildcard, so it is refused explicitly (S11's spirit: exact names only).
+                if h.contains('*') || HeaderName::from_bytes(h.as_bytes()).is_err() {
+                    return Err(invalid(
+                        format!("cors.{field}[{i}]"),
+                        format!("{h:?} is not a valid header name (wildcards are not allowed)"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_clients(&mut self) -> Result<(), ValidationError> {
+        if self.client.is_empty() {
+            return Err(invalid("client", "at least one [[client]] is required"));
+        }
+        let mut names = HashSet::new();
+        for (i, c) in self.client.iter_mut().enumerate() {
+            if c.name.trim().is_empty() {
+                return Err(invalid(format!("client[{i}].name"), "must not be empty"));
+            }
+            if !names.insert(c.name.clone()) {
+                return Err(invalid(
+                    format!("client[{i}].name"),
+                    format!("{:?} is used by another client", c.name),
+                ));
+            }
+            if c.token_sha256.len() != 64 || !c.token_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(invalid(
+                    format!("client[{i}].token_sha256"),
+                    "must be the 64 hex characters of the token's SHA-256",
+                ));
+            }
+            c.token_sha256 = c.token_sha256.to_ascii_lowercase();
+        }
+        Ok(())
+    }
+}
+
+/// An allowed origin must be an exact, serialized origin: `scheme://host[:port]` as a
+/// browser sends it in `Origin`. No wildcard, no `null`, no path, no default port.
+fn check_origin(o: &str) -> Result<(), String> {
+    if o == "null" {
+        return Err("\"null\" is never an allowed origin".into());
+    }
+    if o.contains('*') {
+        return Err(format!(
+            "{o:?}: wildcards are not allowed; list each origin exactly"
+        ));
+    }
+    let url =
+        Url::parse(o).map_err(|_| format!("{o:?} is not an origin like https://example.com"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("{o:?}: the scheme must be http or https"));
+    }
+    let canonical = url.origin().ascii_serialization();
+    if o != canonical {
+        return Err(format!(
+            "{o:?} is not written as the browser sends it; use {canonical:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A valid M0 config; tests modify one thing at a time.
+    const VALID: &str = r#"
+[[listen]]
+address = "127.0.0.1:8080"
+hosts = ["127.0.0.1:8080"]
+
+[upstream]
+key_env = "OPENROUTER_API_KEY"
+
+[cors]
+origins = ["https://waos.computer", "http://localhost:5173"]
+
+[[client]]
+name = "waos"
+token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+"#;
+
+    fn validated(text: &str) -> Result<Config, ValidationError> {
+        let mut c = parse(text).expect("parses");
+        c.validate().map(|()| c)
+    }
+
+    /// Validate `text` and return the key the error names.
+    fn error_key(text: &str) -> String {
+        validated(text).expect_err("should be invalid").key
+    }
+
+    #[test]
+    fn valid_config_loads() {
+        let c = validated(VALID).unwrap();
+        assert_eq!(c.listen[0].address.to_string(), "127.0.0.1:8080");
+        assert_eq!(c.upstream.base_url.as_str(), "https://openrouter.ai/api/v1");
+        assert_eq!(c.client[0].name, "waos");
+    }
+
+    /// The PRD's example config without the keys of later milestones loads, and the
+    /// CORS defaults apply where it leaves them out.
+    #[test]
+    fn prd_example_without_later_keys_loads() {
+        let text = r#"
+[[listen]]
+address = "127.0.0.1:8080"              # the default; serves local programs and browser tabs
+hosts = ["127.0.0.1:8080"]              # accepted Host values (F11)
+
+[upstream]
+base_url = "https://openrouter.ai/api/v1"
+key_env = "OPENROUTER_API_KEY"          # or key_file = "..." (mode 0600); exactly one
+
+[cors]
+origins = ["https://waos.computer", "http://localhost:5173"]
+max_age_seconds = 600
+
+[[client]]
+name = "cli"                            # local programs: no Origin allowed
+token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+[[client]]
+name = "waos"                           # agents in waos: only with this origin
+token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752"
+"#;
+        let c = validated(text).unwrap();
+        assert_eq!(c.cors.allow_headers, DEFAULT_ALLOW_HEADERS);
+        assert_eq!(c.cors.expose_headers, DEFAULT_EXPOSE_HEADERS);
+        assert_eq!(c.cors.max_age_seconds, 600);
+        assert_eq!(c.client.len(), 2);
+        // Stored lowercase.
+        assert_eq!(
+            c.client[1].token_sha256,
+            "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+        );
+    }
+
+    #[test]
+    fn cors_section_may_be_omitted() {
+        let text = VALID.replace(
+            "[cors]\norigins = [\"https://waos.computer\", \"http://localhost:5173\"]\n",
+            "",
+        );
+        let c = validated(&text).unwrap();
+        assert!(c.cors.origins.is_empty());
+        assert_eq!(c.cors.allow_headers, DEFAULT_ALLOW_HEADERS);
+    }
+
+    #[test]
+    fn unknown_key_is_refused_and_named() {
+        let text = VALID.replace(
+            "name = \"waos\"",
+            "name = \"waos\"\nmodels = [\"anthropic/*\"]",
+        );
+        let err = parse(&text).expect_err("unknown key must fail");
+        assert!(err.contains("models"), "{err}");
+    }
+
+    #[test]
+    fn unknown_section_is_refused_and_named() {
+        let err = parse(&format!("{VALID}\n[metrics]\nport = 9000\n")).expect_err("must fail");
+        assert!(err.contains("metrics"), "{err}");
+    }
+
+    #[test]
+    fn listen_is_required() {
+        let text = VALID.replace(
+            "[[listen]]\naddress = \"127.0.0.1:8080\"\nhosts = [\"127.0.0.1:8080\"]\n",
+            "",
+        );
+        assert_eq!(error_key(&text), "listen");
+    }
+
+    #[test]
+    fn only_one_listen_in_m0() {
+        let text = format!("{VALID}\n[[listen]]\naddress = \"127.0.0.1:8081\"\nhosts = [\"x\"]\n");
+        let err = validated(&text).unwrap_err();
+        assert_eq!(err.key, "listen");
+        assert!(err.message.contains("M3"), "{}", err.message);
+    }
+
+    #[test]
+    fn unspecified_address_is_refused() {
+        for addr in ["0.0.0.0:8080", "[::]:8080"] {
+            let text = VALID.replace(
+                "address = \"127.0.0.1:8080\"",
+                &format!("address = \"{addr}\""),
+            );
+            assert_eq!(error_key(&text), "listen[0].address", "{addr}");
+        }
+    }
+
+    #[test]
+    fn hosts_must_not_be_empty() {
+        let text = VALID.replace("hosts = [\"127.0.0.1:8080\"]", "hosts = []");
+        assert_eq!(error_key(&text), "listen[0].hosts");
+    }
+
+    #[test]
+    fn hosts_must_be_host_values() {
+        let text = VALID.replace(
+            "hosts = [\"127.0.0.1:8080\"]",
+            "hosts = [\"a\", \"http://x/\"]",
+        );
+        assert_eq!(error_key(&text), "listen[0].hosts[1]");
+    }
+
+    #[test]
+    fn hosts_are_lowercased() {
+        let text = VALID.replace(
+            "hosts = [\"127.0.0.1:8080\"]",
+            "hosts = [\"Valet.Local:8080\"]",
+        );
+        assert_eq!(
+            validated(&text).unwrap().listen[0].hosts,
+            ["valet.local:8080"]
+        );
+    }
+
+    #[test]
+    fn a_key_source_is_required() {
+        let text = VALID.replace("key_env = \"OPENROUTER_API_KEY\"", "");
+        assert_eq!(error_key(&text), "upstream");
+    }
+
+    #[test]
+    fn only_one_key_source() {
+        let text = VALID.replace(
+            "key_env = \"OPENROUTER_API_KEY\"",
+            "key_env = \"OPENROUTER_API_KEY\"\nkey_file = \"/tmp/k\"",
+        );
+        assert_eq!(error_key(&text), "upstream");
+    }
+
+    #[test]
+    fn key_env_must_not_be_blank() {
+        let text = VALID.replace("key_env = \"OPENROUTER_API_KEY\"", "key_env = \" \"");
+        assert_eq!(error_key(&text), "upstream.key_env");
+    }
+
+    #[test]
+    fn base_url_must_be_http_without_credentials() {
+        let text = VALID.replace(
+            "[upstream]\n",
+            "[upstream]\nbase_url = \"https://user:secret@openrouter.ai/api/v1\"\n",
+        );
+        assert_eq!(error_key(&text), "upstream.base_url");
+        let text = VALID.replace("[upstream]\n", "[upstream]\nbase_url = \"ftp://x/\"\n");
+        assert_eq!(error_key(&text), "upstream.base_url");
+    }
+
+    fn with_origins(list: &str) -> String {
+        VALID.replace(
+            "origins = [\"https://waos.computer\", \"http://localhost:5173\"]",
+            &format!("origins = [{list}]"),
+        )
+    }
+
+    #[test]
+    fn origin_wildcard_is_refused() {
+        assert_eq!(
+            error_key(&with_origins("\"https://waos.computer\", \"*\"")),
+            "cors.origins[1]"
+        );
+        assert_eq!(
+            error_key(&with_origins("\"https://*.waos.computer\"")),
+            "cors.origins[0]"
+        );
+    }
+
+    #[test]
+    fn origin_null_is_refused() {
+        assert_eq!(error_key(&with_origins("\"null\"")), "cors.origins[0]");
+    }
+
+    #[test]
+    fn origin_must_be_exact() {
+        for bad in [
+            "https://waos.computer/",    // trailing slash
+            "https://waos.computer/app", // path
+            "https://waos.computer:443", // default port
+            "https://WAOS.computer",     // case
+            "waos.computer",             // no scheme
+            "ftp://waos.computer",       // scheme
+        ] {
+            assert_eq!(
+                error_key(&with_origins(&format!("{bad:?}"))),
+                "cors.origins[0]",
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn origin_listed_twice_is_refused() {
+        let text = with_origins("\"http://localhost:5173\", \"http://localhost:5173\"");
+        assert_eq!(error_key(&text), "cors.origins[1]");
+    }
+
+    #[test]
+    fn header_lists_are_lowercased_and_checked() {
+        let text = VALID.replace(
+            "[cors]\n",
+            "[cors]\nallow_headers = [\"Authorization\", \"Content-Type\"]\n",
+        );
+        assert_eq!(
+            validated(&text).unwrap().cors.allow_headers,
+            ["authorization", "content-type"]
+        );
+
+        let text = VALID.replace(
+            "[cors]\n",
+            "[cors]\nallow_headers = [\"authorization\", \"x-*\"]\n",
+        );
+        assert_eq!(error_key(&text), "cors.allow_headers[1]");
+        let text = VALID.replace("[cors]\n", "[cors]\nexpose_headers = [\"bad header\"]\n");
+        assert_eq!(error_key(&text), "cors.expose_headers[0]");
+    }
+
+    #[test]
+    fn a_client_is_required() {
+        let text = VALID.replace(
+            "[[client]]\nname = \"waos\"\ntoken_sha256 = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n",
+            "",
+        );
+        assert_eq!(error_key(&text), "client");
+    }
+
+    #[test]
+    fn client_names_are_unique_and_non_empty() {
+        let dup = format!(
+            "{VALID}\n[[client]]\nname = \"waos\"\ntoken_sha256 = \"{}\"\n",
+            "a".repeat(64)
+        );
+        assert_eq!(error_key(&dup), "client[1].name");
+        let empty = VALID.replace("name = \"waos\"", "name = \"\"");
+        assert_eq!(error_key(&empty), "client[0].name");
+    }
+
+    #[test]
+    fn token_hash_must_be_64_hex() {
+        for bad in ["abc", &"g".repeat(64), &"a".repeat(65)] {
+            let text = VALID.replace(
+                "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                bad,
+            );
+            assert_eq!(error_key(&text), "client[0].token_sha256", "{bad}");
+        }
+    }
+
+    #[test]
+    fn load_names_the_file_in_every_error() {
+        let missing = Path::new("/nonexistent/valet.toml");
+        let err = load(missing).unwrap_err().to_string();
+        assert!(err.contains("/nonexistent/valet.toml"), "{err}");
+    }
+}

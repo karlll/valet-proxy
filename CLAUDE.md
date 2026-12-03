@@ -77,7 +77,7 @@ existing files and symbols, decisions still needed with a recommendation),
 
 ## Commands
 
-*(planned: no Cargo project yet; M0 creates it)*
+Run all four before calling a task done:
 
 ```sh
 cargo build
