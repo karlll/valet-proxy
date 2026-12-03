@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use valet_proxy::config;
+use valet_proxy::{config, key};
 
 const USAGE: &str = "usage: valet [--config <path>]
 
@@ -54,8 +54,10 @@ fn run() -> Result<(), String> {
         None => default_config_path()?,
     };
     let config = config::load(&path).map_err(|e| e.to_string())?;
+    // Fail closed (S10): no key, no proxy.
+    let _key = key::load(&config.upstream).map_err(|e| e.to_string())?;
     eprintln!(
-        "valet: config {} is valid ({} client(s), listen {})",
+        "valet: config {} and upstream key are valid ({} client(s), listen {})",
         path.display(),
         config.client.len(),
         config.listen[0].address

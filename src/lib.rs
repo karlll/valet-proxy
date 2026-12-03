@@ -4,3 +4,4 @@
 //! The design is in `docs/architecture.md`; the current milestone plan in `docs/plans/`.
 
 pub mod config;
+pub mod key;
