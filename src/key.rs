@@ -83,7 +83,7 @@ pub fn load(upstream: &Upstream) -> Result<UpstreamKey, KeyError> {
 
 /// [`load`] with the environment lookup passed in, so tests need not change the
 /// process environment.
-pub(crate) fn load_with_env(
+pub fn load_with_env(
     upstream: &Upstream,
     getenv: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> Result<UpstreamKey, KeyError> {

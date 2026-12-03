@@ -4,4 +4,61 @@
 //! The design is in `docs/architecture.md`; the current milestone plan in `docs/plans/`.
 
 pub mod config;
+pub mod cors;
+pub mod error;
 pub mod key;
+pub mod pipeline;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::middleware::{from_fn, from_fn_with_state};
+use axum::routing::post;
+
+use crate::config::Config;
+use crate::error::ApiError;
+use crate::key::UpstreamKey;
+
+/// Shared, read-only state for every request.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+struct Inner {
+    config: Config,
+    key: UpstreamKey,
+}
+
+impl AppState {
+    /// `config` must have passed [`Config::validate`].
+    pub fn new(config: Config, key: UpstreamKey) -> Self {
+        AppState(Arc::new(Inner { config, key }))
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.0.config
+    }
+
+    pub fn key(&self) -> &UpstreamKey {
+        &self.0.key
+    }
+}
+
+/// The whole HTTP application: the pipeline front (Host, Origin, CORS) around the
+/// fixed routes; everything else is 404 (S5).
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/v1/chat/completions", post(chat_completions))
+        .fallback(not_found)
+        .method_not_allowed_fallback(not_found)
+        .layer(from_fn_with_state(state.clone(), pipeline::front))
+        .layer(from_fn(pipeline::access_log))
+        .with_state(state)
+}
+
+async fn chat_completions() -> ApiError {
+    ApiError::not_implemented()
+}
+
+async fn not_found() -> ApiError {
+    ApiError::not_found()
+}
