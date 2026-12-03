@@ -18,7 +18,7 @@ to end; the PRD's milestones follow, renumbered M1–M3.
 | M3 controls | M2 |
 | M4 hardening and packaging | M3 |
 
-## Spike S1: loopback calls from a waos dedicated worker
+## Spike S1: loopback calls from a waos dedicated worker (#1)
 
 **Question.** When an agent in waos makes a `fetch` to `http://127.0.0.1:8080` from a
 dedicated worker:

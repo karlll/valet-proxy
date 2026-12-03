@@ -61,8 +61,13 @@ their own card (Context starts `Not part of a milestone plan` and says where it 
 
 ## The board
 
-Knutpunkt. Card title `M<n>: <title>` (under ~70 characters). Categories: the milestone
-(`m0`, `m1`, `m2`, `m3`, or `standalone`) plus one area: `config`, `pipeline`, `cors`,
+Knutpunkt, through the `knutpunkt` skill's `kp` CLI run from this repo (it finds the
+board by project path). Task files live in `docs/tasks/` and are committed; never edit
+them by hand. If `kp where` finds no board, start it from the Knutpunkt checkout:
+`java -jar build/knutpunkt-0.10.0.jar /Users/karl/Projects/valet-proxy/docs/tasks --port=8086 --project-path=/Users/karl/Projects/valet-proxy --title=valet-proxy`.
+
+Card title `M<n>: <title>` (under ~70 characters). Categories: the milestone
+(`m0`, `m1`, `m2`, `m3`, `spike`, or `standalone`) plus one area: `config`, `pipeline`, `cors`,
 `upstream`, `cli`, `logging`, `packaging`, `docs`.
 
 Card body, house structure: `## Overview`, `## Context` (plan section, dependencies,
