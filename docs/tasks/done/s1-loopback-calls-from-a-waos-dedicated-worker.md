@@ -3,8 +3,9 @@ id: "e54ecbe2-16c7-4beb-92fa-0b69446717a6"
 number: 1
 title: "S1: loopback calls from a waos dedicated worker"
 createdAt: "2026-12-03T19:11:36.441746Z"
-updatedAt: "2026-12-03T19:11:36.441746Z"
-assignees: []
+updatedAt: "2026-12-03T19:33:55.313262Z"
+assignees:
+- "Claude Code"
 categories:
 - "spike"
 - "cors"
@@ -29,10 +30,10 @@ Not a milestone task: spike S1 in `docs/PLAN.md`, run before M0's plan (decision
 
 ## Acceptance Criteria
 
-- [ ] Hand check by Karl, Part A: steps A1–A5 run and their results recorded.
-- [ ] Hand check by Karl, Part B: steps B1–B5 run, with B1's (a)(b)(c) recorded.
-- [ ] Report status `done`, with a Verdict that answers questions 1–4.
-- [ ] `docs/PLAN.md` M0 matches the verdict.
+- [x] Hand check by Karl, Part A: steps A1–A5 run and their results recorded.
+- [x] Hand check by Karl, Part B: steps B1–B5 run, with B1's (a)(b)(c) recorded.
+- [x] Report status `done`, with a Verdict that answers questions 1–4.
+- [x] `docs/PLAN.md` M0 matches the verdict.
 
 ## Examples
 
@@ -42,3 +43,7 @@ Streamed call, as run in a waos terminal:
 fetch -i -X POST -H 'Authorization: Bearer spike-token' -H 'Content-Type: application/json' \
   -d '{"stream":true}' http://127.0.0.1:8080/v1/chat/completions
 ```
+
+## Implementation notes
+
+Done 2026-12-03. Karl ran Part A (A1–A5) and Part B (B1–B5) in Chrome; all steps behaved as described. B1: the Loopback network prompt appears for a fetch from the kernel worker, the fetch waits for the answer, and nothing reaches the server until then. B6 (Block) was optional and not run. Verdict: M0 stands as written. Follow-up folded into M1's scope in `docs/PLAN.md`: the setup docs cover granting the permission, and the fact that a pending or blocked permission looks like a dead proxy.

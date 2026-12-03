@@ -1,6 +1,6 @@
 # Spike S1: loopback calls from a waos dedicated worker
 
-*Date: 2026-12-03. Status: in progress (waiting for the browser run). Outline: [`../PLAN.md`](../PLAN.md), "Spike S1". Decision it feeds: D12 in [`../architecture.md`](../architecture.md). Board: #1.*
+*Date: 2026-12-03. Status: done. Browser run by Karl, Chrome, 2026-12-03. Outline: [`../PLAN.md`](../PLAN.md), "Spike S1". Decision it feeds: D12 in [`../architecture.md`](../architecture.md). Board: #1.*
 
 ## Question
 
@@ -110,22 +110,46 @@ yet, and Part A alone answers questions 2–4.
 
 ## Results
 
-*To be filled in from the browser run.*
+Run by Karl in Chrome on 2026-12-03.
 
 | Step | Result |
 |---|---|
-| A1 ping | |
-| A2 stream | |
-| A3 401 with CORS | |
-| A4 401 without CORS | |
-| A5 abort | |
-| B1 prompt (a)(b)(c) | |
-| B2–B5 | |
-| B6 block | |
+| A1 ping | As expected: `HTTP 200`, pong, no prompt |
+| A2 stream | As expected: preflight 204, then 10 chunks arriving one at a time |
+| A3 401 with CORS | As expected: `HTTP 401` and the JSON body readable, exit 0 |
+| A4 401 without CORS | As expected: `blocked or unreachable`, exit 2, though the server sent its 401 |
+| A5 abort | As expected: `CLIENT DISCONNECTED` logged, no `stream complete` |
+| B1 prompt | (a) The "Loopback network" prompt **appears** for a request from the worker. (b) `fetch` **waits** for the answer instead of failing. (c) The request **does not reach the server** until the prompt is answered. After Allow: as A1 |
+| B2–B5 | Same as A2–A5 |
+| B6 block | Not run (optional) |
+
+Not recorded: whether the preflight carried `Access-Control-Request-Private-Network: true`.
 
 ## Verdict
 
-*Pending.* What has to be decided: whether M0's browser exit criterion stands as written
-in `PLAN.md`, or the design changes. Examples of a change: preflight handling, the
-streaming expectations, or how the first refused call is reported to the agent while
-the prompt is open.
+**M0's browser exit criterion holds as written; the design does not change.** The answers
+to the four questions:
+
+1. On `https://waos.computer` Chrome shows the Loopback network prompt for a `fetch` from
+   the kernel worker. The `fetch` stays pending until the user answers, and nothing
+   reaches the proxy before that.
+2. Preflight and streamed `POST` work from the worker on both origins, and SSE chunks
+   reach the program as they are sent, with no buffering in waos or the browser.
+3. A 401 with CORS headers reaches the program as a status and body. Without them, the
+   same 401 becomes `ECONNREFUSED`. This confirms the PRD's rule that every error carries
+   CORS headers.
+4. Stopping the reader aborts the `fetch`, and the server sees the disconnect within
+   about a second, so F7 (cancel upstream on disconnect) can be tested end to end.
+
+**Consequences, none of which changes a decision:**
+
+- **The user's first call waits on a person.** The prompt blocks the agent's first call
+  until the user answers, and the proxy cannot see or log such a pending call. The setup
+  documentation (M1) should say to grant Loopback network for the site before starting
+  an agent, and how to revoke it. Agent harnesses with short request timeouts may time
+  out on that first call.
+- **A blocked permission looks like a dead proxy.** If the user blocks the permission,
+  the agent sees `ECONNREFUSED`, and the proxy logs nothing, because the request never
+  leaves the browser. Troubleshooting docs should list this cause first.
+- **Answering Private Network Access stays as specified.** It costs nothing, though this
+  Chrome run did not show whether it is still asked for.

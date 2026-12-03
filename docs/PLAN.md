@@ -34,8 +34,11 @@ dedicated worker:
 preflight as the PRD specifies, returns a fake SSE stream, and logs connections.
 Report in `docs/spikes/s1-worker-loopback.md`.
 
-**Verdict needed:** whether M0's browser exit criterion is reachable as designed, or the
-design must change (for example, the call has to go through the page, not the worker).
+**Verdict (done 2026-12-03):** the design holds. The worker's `fetch` triggers Chrome's
+prompt and waits for the answer; preflight, streaming, readable 401s and abort all work
+from both origins. M0 stands as written. M1's setup documentation adds: grant Loopback
+network before starting an agent, and a blocked permission looks like a dead proxy.
+Details in the report.
 
 ## M0: one streamed chat call from waos
 
@@ -81,7 +84,9 @@ not, with upstream errors passed through faithfully.
 **Scope.** Non-streaming chat; `GET /v1/models` (F3); `POST /v1/responses`, streamed and
 not (D14); error mapping to 502/504 (F8); attribution headers from config (D5, F12);
 `valet token new <name>` (prints the token once and its hash); 421 body naming the
-expected address (D11); setup documentation, including the OpenRouter credit limit (D3).
+expected address (D11); setup documentation, including the OpenRouter credit limit (D3)
+and Chrome's Loopback network permission (grant it before starting an agent; a blocked
+or pending permission looks like a dead proxy; spike S1).
 
 **Exit criteria.**
 
