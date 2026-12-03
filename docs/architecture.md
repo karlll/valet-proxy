@@ -1,0 +1,92 @@
+# valet-proxy: architecture and decisions
+
+*Covers: pre-M0 (nothing built yet). Last updated: 2026-12-03.*
+
+This document holds the design and every settled decision. When it disagrees with
+[`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
+win. Parts not yet built are marked *(planned)*.
+
+## 1. Shape
+
+One async Rust process, `valet`, from the crate `valet-proxy`. It accepts OpenAI-style
+requests carrying a proxy token, checks them, swaps the token for the OpenRouter key and
+streams the upstream response back unchanged. No database; one TOML config file.
+
+```mermaid
+flowchart LR
+  c["Client<br/>(local program, browser tab, sandbox)"] --> L["Listener<br/>127.0.0.1:8080 by default"]
+  L --> P["Request pipeline<br/>(§2)"]
+  P -->|"Bearer OpenRouter key"| U["OpenRouter<br/>fixed base URL"]
+  U -->|"byte stream, untouched"| P
+  K[("Key source<br/>key_env | key_file")] --> P
+```
+
+## 2. The request pipeline *(planned)*
+
+Every request passes the checks in this order (PRD S12). Each refusal ends the request
+before the next check runs; nothing reaches upstream until all have passed.
+
+| # | Check | Refusal | Notes |
+|---|---|---|---|
+| 1 | `Host` is one of the listener's `hosts` | 421; body names the expected address | Skipped on Unix socket listeners (D10) |
+| 2 | `Origin`, if present, is in `[cors].origins` | 403, no CORS headers, logged at `info` | Absent `Origin` = non-browser client |
+| 3 | `OPTIONS` preflight → answered here | Any refused preflight: 403, no CORS headers (D6) | No token, no body, no upstream call |
+| 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST), `/v1/responses` (POST), `/v1/models` (GET) |
+| 5 | `Authorization: Bearer <token>` matches a client | 401, OpenAI error format | SHA-256 of the token, compared in constant time |
+| 6 | Client's origin rule (F15) | 403 | Browser token only with its origin; local token only without one |
+| 7 | Body read in full up to the size cap, then checked (D4) | 413 / 400 | Allowlist and extras rules (D1) |
+| 8 | Rate limit (D9) | 429 + `retry-after` | Per client, in memory |
+| 9 | Forward upstream | 502 / 504 on proxy-side failure | Response streamed back untouched (D2) |
+
+Every response to an allowed origin, errors included, carries
+`Access-Control-Allow-Origin: <origin>`, `Vary: Origin` and `Access-Control-Expose-Headers`.
+
+## 3. Header handling *(planned)*
+
+**Outgoing to OpenRouter**, built from scratch rather than copied:
+
+- `Authorization: Bearer <OpenRouter key>`
+- `Content-Type` from the client
+- `HTTP-Referer` and `X-Title` from `[upstream]` config, if set (D5)
+
+Everything else the client sent is dropped: `Authorization`, `Cookie`, `Origin`,
+`Referer`, `HTTP-Referer`, `X-Title`, `X-Api-Key`, `x-stainless-*`, hop-by-hop headers.
+An allowlist of forwarded headers, not a denylist of stripped ones.
+
+**Back to the client:** upstream status, `Content-Type` and body. Upstream
+`x-ratelimit-*` and `Set-Cookie` are dropped. The proxy adds its own rate-limit headers
+(D9) and the CORS headers.
+
+## 4. Configuration *(planned)*
+
+Schema as in the PRD, with these rules enforced at load time (startup fails otherwise):
+
+- Exactly one of `key_env` or `key_file` (D13). A `key_file` must have mode `0600`.
+- A listener on `0.0.0.0` or `::` requires `allow_any_interface = true`.
+- A Unix socket listener has no `hosts` key; any other listener must have one (D10).
+- Every origin a `[[client]]` lists is also in `[cors].origins` (D7).
+- No origin is `*`, `null`, or contains a wildcard (S11).
+
+## 5. Decisions
+
+| # | Decision | Choice (date, agreed by) | Rejected alternatives |
+|---|---|---|---|
+| D1 | What the model allowlist checks | `model` and every entry of `models` must match the client's allowlist. Paid extras are refused unless the client's config allows them: `plugins`, model suffixes such as `:online`, and paid built-in tools in `/v1/responses` (e.g. web search). Unknown cost-bearing fields are refused (fail closed). (2026-12-03, Karl) | Check only `model` (bypassable through `models`); check `model` + `models` but let extras through; refuse `models` outright (breaks fallback routing) |
+| D2 | Spend control | No local budget in v1. OpenRouter's per-key credit limit is the spend backstop; locally only rate limits. Responses pass through untouched, with no SSE parsing. (2026-12-03, Karl) | Daily budget in USD from `usage.cost`; daily budget in tokens (cost varies too much by model) |
+| D3 | Spend backstop | The OpenRouter key used by valet should have a credit limit set in OpenRouter's dashboard; the setup documentation says so. This settles the PRD's "per-key limits as a backstop" question. (2026-12-03, Karl) | Local accounting only |
+| D4 | Request bodies | Always read in full up to the S6 size cap, parsed and checked, then forwarded. Only responses are streamed. (2026-12-03, Karl) | Streaming the body when no allowlist is set (two code paths) |
+| D5 | Attribution headers | Client `HTTP-Referer` / `X-Title` are always dropped; set from `[upstream] referer` / `title` when configured. (2026-12-03, Karl) | Client value wins; per-client values |
+| D6 | Status of a refused preflight | 403 with no CORS headers, whatever the reason (origin, path or method). 404 is for non-`OPTIONS` requests to unknown paths. (2026-12-03, Karl) | 404 for preflights on unknown paths |
+| D7 | Global vs per-client origins | Config load fails if a client lists an origin missing from `[cors].origins`. (2026-12-03, Karl) | — |
+| D8 | Default `[cors].allow_headers` | `authorization`, `content-type`, plus the `x-stainless-*` headers the OpenAI JS SDK sends, listed by exact name (no wildcard); verify the list against the SDK in M0. They are never forwarded (§3). (2026-12-03, Karl) | Minimal default plus documentation (first browser test fails silently) |
+| D9 | Rate-limit headers | The proxy's per-client limiter sets `x-ratelimit-remaining` and `x-ratelimit-reset` on every response and `retry-after` on its 429. Upstream `x-ratelimit-*` are dropped. (2026-12-03, Karl) | Only `retry-after`; passing upstream's through |
+| D10 | `Host` check on Unix sockets | No `Host` check on Unix socket listeners; their config has no `hosts`. DNS rebinding cannot reach a socket. (2026-12-03, Karl) | Requiring configured hosts on sockets |
+| D11 | 421 response | The body names the expected address, e.g. "use 127.0.0.1:8080", since `localhost` is the common cause. (2026-12-03, Karl) | — |
+| D12 | Milestone order | A spike on Chrome's Loopback Network prompt from a waos dedicated worker comes first, then a browser-first M0 (one streamed chat call from waos). The PRD's M1–M4 become M1–M3 around it (see `PLAN.md`). (2026-12-03, Karl) | Spike, then the PRD's order; PRD's order with the worker question as an M2 hand check |
+| D13 | Key source | Exactly one of `key_env` / `key_file` in config, with no fallback chain. `key_file` must be `0600` or startup fails (S10). macOS Keychain (`keychain = …`) arrives in M3. (2026-12-03, Karl) | Keychain as default from the start; env var only |
+| D14 | APIs in v1 | `/v1/chat/completions`, `/v1/models` and `/v1/responses`. `/v1/embeddings` and `/v1/messages` stay *Could*, as later standalone tasks. (2026-12-03, Karl) | Chat completions only; adding `/v1/messages` |
+| D15 | Body logging | No prompt or completion bodies are logged in v1, under any flag. (2026-12-03, Karl) | A per-client `log_bodies` flag |
+| D16 | Client transport on the same machine | TCP on `127.0.0.1`, no TLS. Browser tabs use the loopback listener; VMs and LAN sandboxes use explicitly configured listeners. (PRD v2, 2026-12-03, Karl) | TLS on loopback; LAN listener for browsers (blocked by `Permissions-Policy: local-network=()` on waos) |
+| D17 | Names | Crate `valet-proxy`, binary `valet`, config `~/.config/valet/valet.toml`. (PRD v2, 2026-12-03, Karl) | `valet` as crate name (taken on crates.io) |
+| D18 | Core crates | `tokio`, `axum`, `reqwest` (rustls), `tower-http`, `serde`/`toml`, `secrecy`, `subtle`/`sha2`, `tracing`. CORS is a small hand-written layer, not `tower-http`'s `CorsLayer`. (PRD v2, 2026-12-03, Karl) | Raw `hyper` (more hand-written routing); `CorsLayer` (splits S11, F15 and refusal logging across places) |
+| D19 | Wire format for agents | OpenAI formats, passed through transparently; no translation between providers. (PRD v2, 2026-12-03, Karl) | Translating to/from Anthropic format |

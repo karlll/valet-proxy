@@ -1,0 +1,96 @@
+# CLAUDE.md
+
+valet-proxy is a single-binary Rust proxy (crate `valet-proxy`, binary `valet`) that lets
+agents call OpenRouter through an OpenAI-compatible API without ever holding the
+OpenRouter key. Clients (local programs, agents in a browser tab such as waos, and
+sandboxes on explicitly configured listeners) hold a revocable proxy token; valet checks
+it, swaps it for the real key, and streams the upstream response back untouched. It
+listens on `127.0.0.1:8080` by default and answers CORS for configured browser origins.
+
+## Document map
+
+All documentation lives in `docs/`. At the root, only `README.md` and this file.
+
+| Document | Holds |
+|---|---|
+| `docs/workflow.md` | The full milestone workflow; this file is the short version |
+| `docs/PRD.md` | Goals, non-goals, requirements (F*, S*), threat model, risks |
+| `docs/PLAN.md` | Milestones in outline: goal, scope, exit criteria, decisions needed |
+| `docs/architecture.md` | The design and the **decisions table** (D*) |
+| `docs/plan-template.md`, `docs/plans/mN.md` | One detailed plan per milestone |
+| `docs/spikes/` | Experiments run before a plan: question, code, results, verdict |
+| The board (Knutpunkt) | One card per task, with status |
+
+**Precedence:** `architecture.md` and the current milestone plan win over `PRD.md` and
+`PLAN.md`.
+
+**Settled decisions are not changed silently.** If one looks wrong or blocks the work,
+stop and explain the problem and the trade-off. Only when Karl agrees does it change,
+and then the decisions table and the affected section change in the same commit.
+
+## Workflow (short)
+
+Phases per milestone, in order. No tasks before an approved plan, no code before the tasks exist.
+
+1. **Discuss and analyze** scope, risks and the decisions listed in `PLAN.md`. Bring a
+   recommendation for each decision. Questions that need evidence get a spike in
+   `docs/spikes/`. Record each settled decision in `architecture.md` § 5 at once.
+2. **Write `docs/plans/mN.md`** from the template. Status `draft` → `approved` (Karl
+   agrees, open questions empty) → `in progress` → `done`.
+3. **Create one board card per `### T<k>`**, in dependency order. Write the board number
+   back into the plan's table and the task header.
+4. **Implement task by task** (below).
+5. **Exit check:** every exit criterion holds, Karl has seen the demo, reader docs
+   describe what was built. Then the plan is `done`, with a Log entry on the demo.
+
+### Working a task
+
+1. Read the card and its plan section. Claim it (`ongoing`, assigned to the agent).
+2. Small steps; each builds and passes the tests. Run all gates before calling it done.
+3. Update reader documentation in the same change as the code that outdates it.
+4. **Hand checks:** don't drive a GUI to verify. Write a numbered script for Karl: exact
+   steps, expected outcome per step, contrast with the old behaviour, the step most
+   likely to fail. The task stays open until Karl confirms. (Browser pages may be driven
+   with the Chrome tools, but Chrome permission prompts and the waos exit demo are Karl's.)
+5. Done only when every acceptance criterion holds: tick boxes, add implementation
+   notes, update the plan's task table, commit with `#<board number> done: …`.
+
+When work shows a task is wrong or incomplete, change the plan section and the card
+together, with a dated line in the plan's Log. Discoveries outside the current task get
+their own card (Context starts `Not part of a milestone plan` and says where it came from).
+
+## The board
+
+Knutpunkt. Card title `M<n>: <title>` (under ~70 characters). Categories: the milestone
+(`m0`, `m1`, `m2`, `m3`, or `standalone`) plus one area: `config`, `pipeline`, `cors`,
+`upstream`, `cli`, `logging`, `packaging`, `docs`.
+
+Card body, house structure: `## Overview`, `## Context` (plan section, dependencies,
+existing files and symbols, decisions still needed with a recommendation),
+`## Requirements` (exact paths and symbols; what is out of scope), `## Acceptance Criteria`
+(checkable; tests named; standard gates; labelled hand checks), `## Examples`.
+
+## Commands
+
+*(planned: no Cargo project yet; M0 creates it)*
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+## Hard constraints
+
+- **The OpenRouter key never reaches a client or a log**: not in responses, error bodies,
+  headers or any log level. It lives in a secret type with no `Debug`/`Display` (S1).
+- **Check order is fixed** (S12, architecture § 2): `Host`, `Origin`, preflight, path and
+  method, token, client origin rule, body checks, rate limit, then upstream.
+- **Outgoing headers are an allowlist** (architecture § 3); never copy client headers.
+- **The upstream base URL is fixed in config**; nothing from the request picks host,
+  scheme or port.
+- **Origins are exact strings**: never `*`, `null` or a pattern (S11).
+- **Responses are streamed untouched**; no buffering of the full response.
+- **No prompt or completion bodies in logs** (D15).
+- **Fail closed:** a missing or unreadable key, or invalid config, stops startup.

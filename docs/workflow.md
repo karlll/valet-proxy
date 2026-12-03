@@ -140,6 +140,6 @@ Not everything fits a milestone. A demo finds a bug, a review finds a weakness, 
    - commands, conventions and hard constraints.
 2. Write the PRD and the outline (`PLAN.md`), with goal, scope, exit criteria and the decisions each milestone needs.
 3. Create `architecture.md` with an empty decisions table: decision, choice (with date and who agreed), and rejected alternatives.
-6. Set up the board for the repository, with categories per milestone (`m0`, `m1`, …) and per area.
-7. Start M0 at phase 1. Make M0 the smallest thing that proves the riskiest mechanism end to end.
-8. Add the reader documentation at the first milestone exit, with an index and a rule for when it is updated.
+4. Set up the board for the repository, with categories per milestone (`m0`, `m1`, …) and per area.
+5. Start M0 at phase 1. Make M0 the smallest thing that proves the riskiest mechanism end to end.
+6. Add the reader documentation at the first milestone exit, with an index and a rule for when it is updated.
