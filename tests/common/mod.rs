@@ -34,7 +34,9 @@ impl Default for ConfigBuilder {
     fn default() -> Self {
         ConfigBuilder {
             origins: vec![WAOS.into(), DEV.into()],
-            base_url: "https://openrouter.ai/api/v1".into(),
+            // Nothing listens on the discard port: a request that gets this far ends in
+            // a quick 502, and no test ever reaches the real OpenRouter.
+            base_url: "http://127.0.0.1:9/api/v1".into(),
             extra: String::new(),
         }
     }
@@ -296,4 +298,187 @@ pub fn capture_logs() -> Logs {
     });
     THREAD_LOGS.with(|b| b.borrow_mut().clear());
     Logs(())
+}
+
+// ---------------------------------------------------------------------------------
+// The fake upstream (D20): an in-process axum server standing in for OpenRouter.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// What the fake upstream answers to `POST <base>/chat/completions`.
+#[derive(Clone)]
+pub enum Reply {
+    /// A status and a JSON body.
+    Json(u16, String),
+    /// `n` SSE chunks, `interval` apart, then `data: [DONE]`.
+    Sse { n: usize, interval: Duration },
+}
+
+/// One request as the fake upstream received it.
+#[derive(Clone, Debug)]
+pub struct Received {
+    pub method: String,
+    pub path: String,
+    /// Lowercased names.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Received {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Default)]
+pub struct FakeState {
+    pub received: Vec<Received>,
+    /// When each SSE chunk was handed to the server, in order.
+    pub chunk_sent_at: Vec<Instant>,
+    /// Set when a stream was dropped before its last chunk: the client went away.
+    pub disconnected_at: Option<Instant>,
+    pub completed: bool,
+}
+
+pub struct FakeUpstream {
+    pub addr: SocketAddr,
+    pub state: Arc<Mutex<FakeState>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeUpstream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FakeUpstream {
+    /// The `base_url` valet should use: `http://<addr>/api/v1`.
+    pub fn base_url(&self) -> String {
+        format!("http://{}/api/v1", self.addr)
+    }
+    pub fn received(&self) -> Vec<Received> {
+        self.state.lock().unwrap().received.clone()
+    }
+    /// Wait up to `limit` for the stream's client to disconnect.
+    pub async fn wait_disconnect(&self, limit: Duration) -> Option<Instant> {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if let Some(t) = self.state.lock().unwrap().disconnected_at {
+                return Some(t);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    }
+}
+
+/// Marks the stream as cut short if dropped before it finished.
+struct StreamGuard {
+    state: Arc<Mutex<FakeState>>,
+    finished: bool,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        let mut s = self.state.lock().unwrap();
+        if self.finished {
+            s.completed = true;
+        } else {
+            s.disconnected_at = Some(Instant::now());
+        }
+    }
+}
+
+pub async fn spawn_upstream(reply: Reply) -> FakeUpstream {
+    use axum::body::{Body, Bytes};
+    use axum::extract::Request;
+    use axum::response::Response;
+
+    let state = Arc::new(Mutex::new(FakeState::default()));
+    let handler_state = state.clone();
+    let handler = move |req: Request| {
+        let state = handler_state.clone();
+        let reply = reply.clone();
+        async move {
+            let (parts, body) = req.into_parts();
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            state.lock().unwrap().received.push(Received {
+                method: parts.method.to_string(),
+                path: parts.uri.path().to_owned(),
+                headers: parts
+                    .headers
+                    .iter()
+                    .map(|(n, v)| (n.as_str().to_owned(), v.to_str().unwrap_or("").to_owned()))
+                    .collect(),
+                body: body.to_vec(),
+            });
+            match reply {
+                Reply::Json(status, json) => Response::builder()
+                    .status(status)
+                    .header("content-type", "application/json")
+                    .header("x-ratelimit-remaining", "0")
+                    .header("set-cookie", "upstream=1")
+                    .body(Body::from(json))
+                    .unwrap(),
+                Reply::Sse { n, interval } => {
+                    let guard = StreamGuard {
+                        state: state.clone(),
+                        finished: false,
+                    };
+                    let stream = futures_util::stream::unfold(
+                        (0usize, guard),
+                        move |(i, mut guard)| async move {
+                            if i > n {
+                                return None;
+                            }
+                            if i > 0 {
+                                tokio::time::sleep(interval).await;
+                            }
+                            let chunk = if i == n {
+                                guard.finished = true;
+                                "data: [DONE]\n\n".to_owned()
+                            } else {
+                                format!(
+                                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"chunk {i}\"}}}}]}}\n\n"
+                                )
+                            };
+                            guard
+                                .state
+                                .lock()
+                                .unwrap()
+                                .chunk_sent_at
+                                .push(Instant::now());
+                            Some((Ok::<_, std::io::Error>(Bytes::from(chunk)), (i + 1, guard)))
+                        },
+                    );
+                    Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }
+        }
+    };
+    let app = axum::Router::new().route("/api/v1/chat/completions", axum::routing::post(handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    FakeUpstream { addr, state, task }
+}
+
+/// A valet whose upstream is `up`.
+pub async fn spawn_valet_with(up: &FakeUpstream) -> TestValet {
+    spawn_valet(&ConfigBuilder {
+        base_url: up.base_url(),
+        ..ConfigBuilder::default()
+    })
+    .await
 }

@@ -8,6 +8,7 @@ pub mod cors;
 pub mod error;
 pub mod key;
 pub mod pipeline;
+pub mod upstream;
 
 use std::sync::Arc;
 
@@ -27,12 +28,17 @@ pub struct AppState(Arc<Inner>);
 struct Inner {
     config: Config,
     key: UpstreamKey,
+    http: reqwest::Client,
 }
 
 impl AppState {
     /// `config` must have passed [`Config::validate`].
     pub fn new(config: Config, key: UpstreamKey) -> Self {
-        AppState(Arc::new(Inner { config, key }))
+        AppState(Arc::new(Inner {
+            config,
+            key,
+            http: upstream::client(),
+        }))
     }
 
     pub fn config(&self) -> &Config {
@@ -41,6 +47,11 @@ impl AppState {
 
     pub fn key(&self) -> &UpstreamKey {
         &self.0.key
+    }
+
+    /// The shared upstream HTTP client.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.0.http
     }
 }
 
@@ -54,7 +65,7 @@ pub fn app(state: AppState) -> Router {
     let mut router = Router::new();
     for (path, method) in ROUTES {
         let handler = match (*path, method) {
-            ("/v1/chat/completions", &Method::POST) => post(chat_completions),
+            ("/v1/chat/completions", &Method::POST) => post(upstream::chat_completions),
             _ => unreachable!("every route in ROUTES has a handler"),
         };
         router = router.route(path, handler);
@@ -67,10 +78,6 @@ pub fn app(state: AppState) -> Router {
         .layer(from_fn_with_state(state.clone(), pipeline::front))
         .layer(from_fn(pipeline::access_log))
         .with_state(state)
-}
-
-async fn chat_completions() -> ApiError {
-    ApiError::not_implemented()
 }
 
 async fn not_found() -> ApiError {

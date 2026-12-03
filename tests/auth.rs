@@ -26,7 +26,10 @@ fn assert_401(r: &Resp) {
 async fn valid_token_reaches_the_handler() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
     let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
-    assert_eq!(r.status, 501, "the stub until T6");
+    assert_eq!(
+        r.status, 502,
+        "past auth: forwarded to the closed test port"
+    );
 }
 
 #[tokio::test]
@@ -35,7 +38,7 @@ async fn bearer_scheme_is_case_insensitive() {
     let r = v
         .send(Req::post(CHAT, "{}").header("Authorization", &format!("bearer {TOKEN}")))
         .await;
-    assert_eq!(r.status, 501);
+    assert_eq!(r.status, 502);
 }
 
 #[tokio::test]
@@ -105,15 +108,18 @@ async fn each_token_authenticates_as_its_own_client() {
     let v = spawn_valet(&two_clients()).await;
     assert_eq!(
         v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await.status,
-        501
+        502
     );
     assert_eq!(
         v.send(Req::post(CHAT, "{}").bearer("other")).await.status,
-        501
+        502
     );
     assert_401(&v.send(Req::post(CHAT, "{}").bearer("neither")).await);
     let log = logs.text();
-    let request_lines: Vec<&str> = log.lines().filter(|l| l.contains(" request ")).collect();
+    let request_lines: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("valet_proxy::pipeline: request "))
+        .collect();
     assert_eq!(request_lines.len(), 3, "{log}");
     assert!(
         request_lines[0].contains("client=\"test\""),

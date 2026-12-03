@@ -116,11 +116,11 @@ async fn wrong_method_on_a_known_route_is_404() {
 }
 
 #[tokio::test]
-async fn chat_route_exists_but_is_not_implemented_yet() {
-    // Replaced by forwarding in T6.
+async fn chat_route_forwards_after_the_checks() {
+    // The default test upstream is a closed port, so a forwarded request is a 502.
     let v = spawn_valet(&ConfigBuilder::default()).await;
     let r = v
         .send(Req::post("/v1/chat/completions", "{}").bearer(TOKEN))
         .await;
-    assert_eq!(r.status, 501);
+    assert_eq!(r.status, 502);
 }

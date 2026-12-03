@@ -69,13 +69,46 @@ impl ApiError {
         )
     }
 
-    /// 501: a route that exists in the design but is not built yet.
-    pub fn not_implemented() -> Self {
+    /// 400: the request body is not a JSON object.
+    pub fn invalid_json() -> Self {
         Self::new(
-            StatusCode::NOT_IMPLEMENTED,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "invalid_json",
+            "the request body must be a JSON object".into(),
+        )
+    }
+
+    /// 400: the request body could not be read (broken framing, client gone).
+    pub fn unreadable_body() -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "invalid_body",
+            "the request body could not be read".into(),
+        )
+    }
+
+    /// 413: the request body is over the limit.
+    pub fn body_too_large() -> Self {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request_error",
+            "body_too_large",
+            format!(
+                "the request body is over {} MiB",
+                crate::upstream::MAX_BODY_BYTES / (1024 * 1024)
+            ),
+        )
+    }
+
+    /// 502: the upstream could not be reached, or failed before sending a response.
+    pub fn upstream_unreachable() -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
             "api_error",
-            "not_implemented",
-            "not implemented yet".into(),
+            "upstream_unreachable",
+            "the upstream API could not be reached".into(),
         )
     }
 }

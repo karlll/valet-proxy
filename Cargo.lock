@@ -1673,6 +1673,8 @@ name = "valet-proxy"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
+ "http-body-util",
  "reqwest",
  "secrecy",
  "serde",
