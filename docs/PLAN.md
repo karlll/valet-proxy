@@ -70,11 +70,9 @@ proxy token; the OpenRouter key never leaves the proxy.
 - An aborted streamed request stops the upstream call (test against a mock upstream).
 - The key appears in no response, header or log line in these tests.
 
-**Decisions needed.**
-
-- Mock upstream for tests: in-process `axum` server (recommended) or `wiremock`.
-- Error body format for proxy-side errors: OpenAI's `{"error": {"message", "type", "code"}}` (recommended).
-- The exact `x-stainless-*` list for D8, read from the OpenAI JS SDK version waos uses.
+**Decisions:** all settled on 2026-12-03: D20 (an in-process fake upstream for tests),
+D21 (OpenAI error format), D8 (the `x-stainless-*` list, taken from the `openai` npm
+package). Detailed plan: [`plans/m0.md`](plans/m0.md).
 
 ## M1: local programs and the full API surface
 
