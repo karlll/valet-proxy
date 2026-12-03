@@ -3,8 +3,9 @@ id: "3b111e9b-5de9-4fc6-ada9-e2c75d90cd66"
 number: 8
 title: "M0: Key-leak test and README quick start"
 createdAt: "2026-12-03T19:55:36.615527Z"
-updatedAt: "2026-12-03T19:55:36.615527Z"
-assignees: []
+updatedAt: "2026-12-03T20:16:20.235356Z"
+assignees:
+- "Claude Code"
 categories:
 - "m0"
 - "docs"
@@ -31,6 +32,14 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 ## Acceptance Criteria
 
-- [ ] `tests/no_key_leak.rs` passes, and fails when a deliberate leak is introduced (e.g. temporarily echoing the outgoing `Authorization` header; checked once by hand while writing the test, noted in the card).
+- [x] `tests/no_key_leak.rs` passes, and fails when a deliberate leak is introduced (e.g. temporarily echoing the outgoing `Authorization` header; checked once by hand while writing the test, noted in the card).
 - [ ] Following `README.md` from a clean checkout reaches a working `/bin/fetch` call (verified in the exit demo).
-- [ ] Standard gates pass.
+- [x] Standard gates pass.
+
+## Implementation notes
+
+2026-12-03: implemented; waiting for the exit demo (hand check by Karl) for the README criterion.
+- `tests/no_key_leak.rs`: one current-thread test running 15 scenarios (421, 403 origin, 204/403 preflight, 401 ×2, 404 ×2, 400, 413, 200 JSON, upstream 429, 502, full stream, aborted stream), capturing raw response bytes (`Resp::raw`, added to the harness) and every `trace` log line (114). It also asserts that each fake upstream did receive the key, so the test can't pass vacuously.
+- Checked once by hand: it fails on (1) the key echoed in a response header and (2) the key in a `trace` log line. Both were reverted.
+- `README.md`: quick start (build, key file 0600, token by `openssl rand -hex 32` + `shasum`, config, run, curl and waos `/bin/fetch`), the Loopback network permission and how to revoke it, a troubleshooting table, links. Steps 2–5 were followed with a scratch `HOME` and a dummy key: 401, 421 (`localhost`), 400 and the 0644 key-file refusal all as documented.
+- `docs/architecture.md`: *Covers: M0*; §2–§4 say what M0 built and mark the rest *(planned)* with its milestone; a new §4a describes the key handling.

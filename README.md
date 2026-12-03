@@ -1,0 +1,138 @@
+# valet
+
+`valet` lets agents call [OpenRouter](https://openrouter.ai) through an OpenAI-compatible
+API without ever holding your OpenRouter key. It runs on your machine and listens on
+`127.0.0.1:8080`. Each agent gets its own low-value proxy token, which valet swaps for the
+real key on every request. The key stays in the valet process: never in an agent's
+config, environment, logs or error messages. Like a valet key, the token does one limited
+job and can be taken back.
+
+It serves programs on the same machine and agents in a browser tab, such as
+[waos](https://waos.computer). It answers CORS for the browser origins you list.
+
+> **Status: M0.** `POST /v1/chat/completions`, streamed and not, with the Host, Origin,
+> CORS and token checks. Not yet: `/v1/models`, `/v1/responses`, `valet token new`,
+> model allowlists, rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+
+## Quick start
+
+### 1. Build
+
+```sh
+cargo build --release        # → target/release/valet
+```
+
+### 2. Give valet the OpenRouter key
+
+valet reads the key from **one** place, named in the config: an environment variable
+(`key_env`) or a file (`key_file`). A key file must be readable by you alone:
+
+```sh
+mkdir -p ~/.config/valet
+printf %s 'sk-or-v1-…' > ~/.config/valet/openrouter.key
+chmod 600 ~/.config/valet/openrouter.key
+```
+
+Consider setting a credit limit on this key in OpenRouter's dashboard. valet has no
+spending limits of its own yet, and the limit caps what any token can spend.
+
+### 3. Make a proxy token
+
+Generate a random token. The config stores only its SHA-256, so keep the token itself
+somewhere safe: valet can't show it to you again.
+
+```sh
+TOKEN=$(openssl rand -hex 32)
+echo "token:        $TOKEN"
+echo "token_sha256: $(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)"
+```
+
+### 4. Write the config
+
+`~/.config/valet/valet.toml`:
+
+```toml
+[[listen]]
+address = "127.0.0.1:8080"
+hosts = ["127.0.0.1:8080"]          # accepted Host values
+
+[upstream]
+key_file = "/Users/you/.config/valet/openrouter.key"   # or: key_env = "OPENROUTER_API_KEY"
+
+[cors]
+# Browser pages allowed to call valet, exactly as the browser sends Origin.
+origins = ["https://waos.computer", "http://localhost:5173"]
+
+[[client]]
+name = "waos"
+token_sha256 = "<the token_sha256 from step 3>"
+```
+
+Unknown keys are an error, so a typo doesn't silently turn a setting off.
+
+### 5. Run
+
+```sh
+target/release/valet                       # or: valet --config <path>
+```
+
+valet logs one line per request to stderr: method, path, origin, client, status, latency.
+It never logs tokens, the key, or request and response bodies. `RUST_LOG=debug` shows more.
+
+### 6. Call it
+
+From a program on the same machine. Use the address `127.0.0.1`, not `localhost`:
+valet answers a `Host` it doesn't know with 421.
+
+```sh
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"model":"<model id>","stream":true,"messages":[{"role":"user","content":"Hello"}]}'
+```
+
+`<model id>` is any id from [openrouter.ai/models](https://openrouter.ai/models).
+
+From a terminal in **waos**, with waos's `/bin/fetch`:
+
+```sh
+fetch -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/json' \
+  -d '{"model":"<model id>","stream":true,"messages":[{"role":"user","content":"Hello"}]}' \
+  http://127.0.0.1:8080/v1/chat/completions
+```
+
+OpenAI SDKs work the same way: set the base URL to `http://127.0.0.1:8080/v1` and the API
+key to the proxy token.
+
+## Browsers and Chrome's "Loopback network" permission
+
+When a page on a public site, such as `https://waos.computer`, first calls valet, Chrome
+asks whether the site may access **Loopback network**. Until you answer, the request
+waits, and valet doesn't see it. If you block it, the agent sees a network error, and valet
+logs nothing, because the request never left the browser.
+
+- **Grant it before you start an agent**, so the agent's first call doesn't sit waiting
+  on the prompt and time out.
+- The permission belongs to the site, not to one program. Every program on that site can
+  then reach every service on your machine's loopback addresses, not just valet.
+- **To take it back:** click the site-information icon at the left of the address bar →
+  Site settings → Loopback network → Ask or Block.
+
+A page served from a loopback origin itself, such as the waos dev server on
+`http://localhost:5173`, is never asked.
+
+## When something doesn't work
+
+| What the client sees | Likely cause |
+|---|---|
+| Network error from a browser page, nothing in valet's log | Loopback network permission blocked, or the prompt is still open |
+| Network error from a browser page, `refused: preflight` in valet's log | The page sent a header not in `[cors].allow_headers` (the log names it) |
+| Network error, `refused: Origin not allowed` in valet's log | The page's origin isn't in `[cors].origins`, exactly as written (scheme, host, port, no trailing slash) |
+| 421 `misdirected_host` | The client used another name for valet, such as `localhost`; the message names the address to use |
+| 401 `invalid_api_key` | Wrong or missing token, or its hash isn't in the config |
+| 502 `upstream_unreachable` | valet can't reach OpenRouter |
+
+## Documentation
+
+- [`docs/PRD.md`](docs/PRD.md): goals, requirements, threat model
+- [`docs/architecture.md`](docs/architecture.md): the design and every settled decision
+- [`docs/PLAN.md`](docs/PLAN.md): milestones; [`docs/plans/`](docs/plans/): detailed plans

@@ -1,6 +1,6 @@
 # valet-proxy: architecture and decisions
 
-*Covers: pre-M0 (nothing built yet). Last updated: 2026-12-03.*
+*Covers: M0. Last updated: 2026-12-03.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -21,51 +21,74 @@ flowchart LR
   K[("Key source<br/>key_env | key_file")] --> P
 ```
 
-## 2. The request pipeline *(planned)*
+## 2. The request pipeline
 
 Every request passes the checks in this order (PRD S12). Each refusal ends the request
 before the next check runs; nothing reaches upstream until all have passed.
+
+In the code: steps 1–3 are `pipeline::front` (`src/pipeline.rs`), one function so the
+order is visible in one place; step 4 is the router built from `ROUTES` (`src/lib.rs`);
+step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; steps 7 and
+9 are `upstream::forward` (`src/upstream.rs`). Steps 6 and 8, the allowlist part of 7,
+the routes other than chat completions, and the 504 are *(planned)*.
 
 | # | Check | Refusal | Notes |
 |---|---|---|---|
 | 1 | `Host` is one of the listener's `hosts` | 421; body names the expected address | Skipped on Unix socket listeners (D10) |
 | 2 | `Origin`, if present, is in `[cors].origins` | 403, no CORS headers, logged at `info` | Absent `Origin` = non-browser client |
 | 3 | `OPTIONS` preflight → answered here | Any refused preflight: 403, no CORS headers (D6) | No token, no body, no upstream call |
-| 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST), `/v1/responses` (POST), `/v1/models` (GET) |
+| 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST); *(planned)* `/v1/responses` (POST), `/v1/models` (GET) |
 | 5 | `Authorization: Bearer <token>` matches a client | 401, OpenAI error format | SHA-256 of the token, compared in constant time |
 | 6 | Client's origin rule (F15) | 403 | Browser token only with its origin; local token only without one |
-| 7 | Body read in full up to the size cap, then checked (D4) | 413 / 400 | Allowlist and extras rules (D1) |
+| 7 | Body read in full up to the size cap (4 MiB), then checked (D4) | 413 / 400 | Must be a JSON object; *(planned)* allowlist and extras rules (D1) |
 | 8 | Rate limit (D9) | 429 + `retry-after` | Per client, in memory |
-| 9 | Forward upstream | 502 / 504 on proxy-side failure | Response streamed back untouched (D2) |
+| 9 | Forward upstream | 502 on proxy-side failure; *(planned)* 504 on timeout | Response streamed back untouched (D2); client disconnect drops the upstream call (F7) |
 
 Every response to an allowed origin, errors included, carries
 `Access-Control-Allow-Origin: <origin>`, `Vary: Origin` and `Access-Control-Expose-Headers`.
 
-## 3. Header handling *(planned)*
+## 3. Header handling
 
 **Outgoing to OpenRouter**, built from scratch rather than copied:
 
 - `Authorization: Bearer <OpenRouter key>`
 - `Content-Type` from the client
-- `HTTP-Referer` and `X-Title` from `[upstream]` config, if set (D5)
+- *(planned, M1)* `HTTP-Referer` and `X-Title` from `[upstream]` config, if set (D5)
 
 Everything else the client sent is dropped: `Authorization`, `Cookie`, `Origin`,
 `Referer`, `HTTP-Referer`, `X-Title`, `X-Api-Key`, `x-stainless-*`, hop-by-hop headers.
-An allowlist of forwarded headers, not a denylist of stripped ones.
+An allowlist of forwarded headers, not a denylist of stripped ones. The HTTP client
+(`upstream::client`) follows no redirects, ignores `HTTP(S)_PROXY`, and asks for no
+compression, so the response bytes pass through as sent.
 
 **Back to the client:** upstream status, `Content-Type` and body. Upstream
-`x-ratelimit-*` and `Set-Cookie` are dropped. The proxy adds its own rate-limit headers
-(D9) and the CORS headers.
+`x-ratelimit-*` and `Set-Cookie` are dropped. The proxy adds the CORS headers, and
+*(planned, M2)* its own rate-limit headers (D9).
 
-## 4. Configuration *(planned)*
+## 4. Configuration
 
-Schema as in the PRD, with these rules enforced at load time (startup fails otherwise):
+Schema as in the PRD; M0 accepts the subset in `docs/plans/m0.md` ("Configuration"),
+and any unknown key is an error. These rules are enforced at load time
+(`src/config.rs`; startup fails otherwise, naming the file and the key):
 
-- Exactly one of `key_env` or `key_file` (D13). A `key_file` must have mode `0600`.
-- A listener on `0.0.0.0` or `::` requires `allow_any_interface = true`.
-- A Unix socket listener has no `hosts` key; any other listener must have one (D10).
-- Every origin a `[[client]]` lists is also in `[cors].origins` (D7).
-- No origin is `*`, `null`, or contains a wildcard (S11).
+- Exactly one of `key_env` or `key_file` (D13). A `key_file` must not be readable by
+  group or others (`0600` or `0400`); the key must be visible ASCII.
+- Exactly one `[[listen]]` in M0, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
+  *(planned, M3)* more listeners, and `allow_any_interface = true` to allow those addresses.
+- *(planned, M3)* A Unix socket listener has no `hosts` key; any other listener must have one (D10).
+- *(planned, M2)* Every origin a `[[client]]` lists is also in `[cors].origins` (D7).
+- Origins are exact serialized origins (`scheme://host[:port]`): no `*`, no `null`, no
+  path or trailing slash, no default port, lower case (S11). `allow_headers` and
+  `expose_headers` are header names without `*`.
+- At least one `[[client]]`; unique names; `token_sha256` is 64 hex characters.
+
+## 4a. The key
+
+`UpstreamKey` (`src/key.rs`) wraps a `SecretString`: no `Debug` or `Display` (checked at
+compile time), zeroed on drop. Buffers that held the key while loading are zeroized; the
+only way out is `bearer()`, a header value marked sensitive. Copies outside valet's
+control remain: the process environment (`key_env`) and the bytes handed to `reqwest`.
+`tests/no_key_leak.rs` checks every M0 response and every `trace`-level log line for it.
 
 ## 5. Decisions
 

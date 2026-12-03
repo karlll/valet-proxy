@@ -140,12 +140,14 @@ impl Req {
     }
 }
 
-/// A parsed response: status, headers with lowercased names, raw body.
+/// A parsed response: status, headers with lowercased names, body, and the raw bytes
+/// as they came off the wire.
 #[derive(Debug)]
 pub struct Resp {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub raw: Vec<u8>,
 }
 
 impl Resp {
@@ -232,6 +234,7 @@ fn parse_response(raw: &[u8]) -> Resp {
         status,
         headers,
         body,
+        raw: raw.to_vec(),
     }
 }
 
