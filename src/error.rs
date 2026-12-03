@@ -49,6 +49,16 @@ impl ApiError {
         )
     }
 
+    /// 401: missing, malformed or unknown proxy token (F4).
+    pub fn invalid_api_key() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "authentication_error",
+            "invalid_api_key",
+            "invalid proxy token; send Authorization: Bearer <proxy token>".into(),
+        )
+    }
+
     /// 404: no such route.
     pub fn not_found() -> Self {
         Self::new(

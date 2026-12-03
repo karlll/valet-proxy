@@ -48,8 +48,8 @@ impl AppState {
 /// this table, so a preflight is allowed exactly for what a real request may do.
 pub const ROUTES: &[(&str, Method)] = &[("/v1/chat/completions", Method::POST)];
 
-/// The whole HTTP application: the pipeline front (Host, Origin, CORS) around the
-/// fixed routes; everything else is 404 (S5).
+/// The whole HTTP application: the pipeline front (Host, Origin, preflight, CORS)
+/// around the fixed routes, each behind the token check; everything else is 404 (S5).
 pub fn app(state: AppState) -> Router {
     let mut router = Router::new();
     for (path, method) in ROUTES {
@@ -60,6 +60,8 @@ pub fn app(state: AppState) -> Router {
         router = router.route(path, handler);
     }
     router
+        // Token check on matched routes only: unknown paths are 404 first (S12).
+        .route_layer(from_fn_with_state(state.clone(), pipeline::auth))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(from_fn_with_state(state.clone(), pipeline::front))
