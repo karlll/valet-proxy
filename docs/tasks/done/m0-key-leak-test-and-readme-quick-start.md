@@ -3,7 +3,7 @@ id: "3b111e9b-5de9-4fc6-ada9-e2c75d90cd66"
 number: 8
 title: "M0: Key-leak test and README quick start"
 createdAt: "2026-12-03T19:55:36.615527Z"
-updatedAt: "2026-12-03T20:16:20.235356Z"
+updatedAt: "2026-12-03T20:37:39.267338Z"
 assignees:
 - "Claude Code"
 categories:
@@ -33,7 +33,7 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 ## Acceptance Criteria
 
 - [x] `tests/no_key_leak.rs` passes, and fails when a deliberate leak is introduced (e.g. temporarily echoing the outgoing `Authorization` header; checked once by hand while writing the test, noted in the card).
-- [ ] Following `README.md` from a clean checkout reaches a working `/bin/fetch` call (verified in the exit demo).
+- [x] Following `README.md` from a clean checkout reaches a working `/bin/fetch` call (verified in the exit demo).
 - [x] Standard gates pass.
 
 ## Implementation notes
@@ -43,3 +43,5 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 - Checked once by hand: it fails on (1) the key echoed in a response header and (2) the key in a `trace` log line. Both were reverted.
 - `README.md`: quick start (build, key file 0600, token by `openssl rand -hex 32` + `shasum`, config, run, curl and waos `/bin/fetch`), the Loopback network permission and how to revoke it, a troubleshooting table, links. Steps 2–5 were followed with a scratch `HOME` and a dummy key: 401, 421 (`localhost`), 400 and the 0644 key-file refusal all as documented.
 - `docs/architecture.md`: *Covers: M0*; §2–§4 say what M0 built and mark the rest *(planned)* with its milestone; a new §4a describes the key handling.
+
+2026-12-03: exit demo by Karl confirmed the README quick start and the waos `/bin/fetch` calls on both origins. Done.

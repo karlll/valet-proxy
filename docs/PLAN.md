@@ -40,7 +40,7 @@ from both origins. M0 stands as written. M1's setup documentation adds: grant Lo
 network before starting an agent, and a blocked permission looks like a dead proxy.
 Details in the report.
 
-## M0: one streamed chat call from waos
+## M0: one streamed chat call from waos — done 2026-12-03
 
 **Goal.** An agent in waos completes a streamed chat call through valet, holding only a
 proxy token; the OpenRouter key never leaves the proxy.
