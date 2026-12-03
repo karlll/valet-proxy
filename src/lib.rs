@@ -12,6 +12,7 @@ pub mod pipeline;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::http::Method;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::post;
 
@@ -43,11 +44,22 @@ impl AppState {
     }
 }
 
+/// valet's routes: path and method (S5). The router and the preflight check both read
+/// this table, so a preflight is allowed exactly for what a real request may do.
+pub const ROUTES: &[(&str, Method)] = &[("/v1/chat/completions", Method::POST)];
+
 /// The whole HTTP application: the pipeline front (Host, Origin, CORS) around the
 /// fixed routes; everything else is 404 (S5).
 pub fn app(state: AppState) -> Router {
-    Router::new()
-        .route("/v1/chat/completions", post(chat_completions))
+    let mut router = Router::new();
+    for (path, method) in ROUTES {
+        let handler = match (*path, method) {
+            ("/v1/chat/completions", &Method::POST) => post(chat_completions),
+            _ => unreachable!("every route in ROUTES has a handler"),
+        };
+        router = router.route(path, handler);
+    }
+    router
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(from_fn_with_state(state.clone(), pipeline::front))

@@ -1,12 +1,12 @@
 //! The front of the request pipeline (`docs/architecture.md` § 2), in S12 order:
-//! `Host`, then `Origin`, then (T4) preflight, then the route. One function, so the
+//! `Host`, then `Origin`, then preflight, then the route. One function, so the
 //! order is visible in one place.
 
 use std::time::Instant;
 
 use axum::extract::{Request, State};
-use axum::http::HeaderValue;
 use axum::http::header::{HOST, ORIGIN};
+use axum::http::{HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -59,7 +59,15 @@ pub async fn front(State(state): State<AppState>, req: Request, next: Next) -> R
         }
     };
 
-    // 3. Preflight: T4.
+    // 3. Preflight: answered here, without a token (D6: any refusal is a bare 403).
+    if req.method() == Method::OPTIONS {
+        return cors::preflight(
+            req.headers(),
+            req.uri().path(),
+            origin.as_ref(),
+            &config.cors,
+        );
+    }
 
     // 4. onwards: routing, then the handler.
     let mut resp = next.run(req).await;

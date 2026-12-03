@@ -250,3 +250,50 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
         data = &data[size + 2..];
     }
 }
+
+/// Log lines valet wrote on this thread, captured at every level (`trace` and up).
+///
+/// One global subscriber is installed per test binary; it appends each line to a
+/// buffer belonging to the thread that wrote it. Use with
+/// `#[tokio::test(flavor = "current_thread")]`, so valet runs on the test's own thread
+/// and the buffer holds exactly this test's lines. (A per-test `set_default`
+/// subscriber is flaky when tests run in parallel: `tracing` caches whether a callsite
+/// is enabled across threads.)
+pub struct Logs(());
+
+thread_local! {
+    static THREAD_LOGS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct ThreadWriter;
+
+impl std::io::Write for ThreadWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        THREAD_LOGS.with(|b| b.borrow_mut().extend_from_slice(buf));
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    /// Everything logged on this thread since [`capture_logs`].
+    pub fn text(&self) -> String {
+        THREAD_LOGS.with(|b| String::from_utf8_lossy(&b.borrow()).into_owned())
+    }
+}
+
+/// Start capturing this thread's log lines (clearing earlier ones).
+pub fn capture_logs() -> Logs {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new("trace"))
+            .with_ansi(false)
+            .with_writer(|| ThreadWriter)
+            .init();
+    });
+    THREAD_LOGS.with(|b| b.borrow_mut().clear());
+    Logs(())
+}
