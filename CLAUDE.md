@@ -96,6 +96,7 @@ cargo fmt --check
 - **The upstream base URL is fixed in config**; nothing from the request picks host,
   scheme or port.
 - **Origins are exact strings**: never `*`, `null` or a pattern (S11).
-- **Responses are streamed untouched**; no buffering of the full response.
+- **Responses are streamed untouched**; no buffering of the full response. The one
+  exception is `/v1/models`, filtered per client (D32).
 - **No prompt or completion bodies in logs** (D15).
 - **Fail closed:** a missing or unreadable key, or invalid config, stops startup.

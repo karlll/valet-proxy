@@ -119,13 +119,13 @@ token name, origin, model, status, latency (S3, S9, D15).
 - The 61st request in a minute for a 60/min client gets 429 with `retry-after`.
 - The key appears in no log line at any level (test that greps captured logs).
 
-**Decisions needed.**
-
-- Pattern syntax for `models` entries: `*` as a glob over the whole id (recommended).
-- Config names for allowing extras, e.g. `allow_plugins`, `allow_online`.
-- Which Responses API tool types count as paid built-ins.
-- Rate-limit algorithm: in-memory token bucket per client (recommended).
-- Log format: JSON lines (recommended) or human-readable, or switchable.
+**Decisions:** settled on 2026-12-04: D27 (`*` patterns on the id without suffix),
+D28 (one `extras` list: `web_search`, `nitro`, `plugin:<id>`, `tool:<type>`), D29 (every
+non-`function` tool type is a paid built-in), D30 (token bucket per client), D31
+(`[log] format`, text or JSON), D32 (`/v1/models` filtered: the one rewritten response),
+D33 (fail closed at the known cost places; unknown top-level fields pass), D34 (`models`
+required, `origins` default `[]`, no `model` → 403). Detailed plan:
+[`plans/m2.md`](plans/m2.md).
 
 ## M3: hardening and packaging
 
