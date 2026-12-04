@@ -1,6 +1,7 @@
 //! Forwarding to OpenRouter (F2, F5, F6, F7, D4).
 //!
-//! The request body is read in full (up to [`MAX_BODY_BYTES`]), checked to be a JSON
+//! Every endpoint goes through [`forward`]; an [`Endpoint`] says where it goes upstream
+//! and whether it has a body. The request body is read in full (up to [`MAX_BODY_BYTES`]), checked to be a JSON
 //! object, and forwarded as the original bytes. The outgoing headers are built from
 //! scratch (`docs/architecture.md` § 3): nothing from the client is copied except
 //! `Content-Type`. The response is streamed back untouched; when the client goes away,
@@ -28,44 +29,74 @@ pub fn client() -> reqwest::Client {
         .expect("TLS backend initializes")
 }
 
+/// Where one of valet's routes goes upstream. The method is the route's own (`ROUTES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Endpoint {
+    /// Path below the configured `base_url`, without a leading slash.
+    pub upstream_path: &'static str,
+    /// Whether the request has a body that is read, checked (D4) and forwarded.
+    pub reads_body: bool,
+}
+
+/// `POST /v1/chat/completions`.
+pub const CHAT: Endpoint = Endpoint {
+    upstream_path: "chat/completions",
+    reads_body: true,
+};
+
+/// `POST /v1/responses`. OpenRouter's Responses API is stateless; its refusal of
+/// `store: true` or `previous_response_id` passes through unchanged.
+pub const RESPONSES: Endpoint = Endpoint {
+    upstream_path: "responses",
+    reads_body: true,
+};
+
 /// `POST /v1/chat/completions`: check the body, forward it with the real key, and
 /// stream the upstream response back.
 pub async fn chat_completions(State(state): State<AppState>, req: Request) -> Response {
-    forward(&state, "chat/completions", req).await
+    forward(&state, &CHAT, req).await
 }
 
-async fn forward(state: &AppState, endpoint: &str, req: Request) -> Response {
-    let content_type = req
-        .headers()
-        .get(CONTENT_TYPE)
-        .cloned()
-        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+/// `POST /v1/responses`: forwarded exactly like chat completions.
+pub async fn responses(State(state): State<AppState>, req: Request) -> Response {
+    forward(&state, &RESPONSES, req).await
+}
 
-    // D4: read the whole body, bounded, and check it before anything goes upstream.
-    let body = match axum::body::to_bytes(req.into_body(), MAX_BODY_BYTES).await {
-        Ok(b) => b,
-        Err(e) if is_length_limit(&e) => return ApiError::body_too_large().into_response(),
-        Err(_) => return ApiError::unreadable_body().into_response(),
-    };
-    if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body).is_err() {
-        return ApiError::invalid_json().into_response();
-    }
-
+/// Forward `req` to `endpoint` with the real key and stream the response back.
+pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Response {
+    let method = req.method().clone();
     let base = state
         .config()
         .upstream
         .base_url
         .as_str()
         .trim_end_matches('/');
-    let url = format!("{base}/{endpoint}");
-    let sent = state
+    let url = format!("{base}/{}", endpoint.upstream_path);
+    let mut outgoing = state
         .http()
-        .post(url)
-        .header(AUTHORIZATION, state.key().bearer())
-        .header(CONTENT_TYPE, content_type)
-        .body(body)
-        .send()
-        .await;
+        .request(method, url)
+        .header(AUTHORIZATION, state.key().bearer());
+
+    if endpoint.reads_body {
+        let content_type = req
+            .headers()
+            .get(CONTENT_TYPE)
+            .cloned()
+            .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+
+        // D4: read the whole body, bounded, and check it before anything goes upstream.
+        let body = match axum::body::to_bytes(req.into_body(), MAX_BODY_BYTES).await {
+            Ok(b) => b,
+            Err(e) if is_length_limit(&e) => return ApiError::body_too_large().into_response(),
+            Err(_) => return ApiError::unreadable_body().into_response(),
+        };
+        if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body).is_err() {
+            return ApiError::invalid_json().into_response();
+        }
+        outgoing = outgoing.header(CONTENT_TYPE, content_type).body(body);
+    }
+
+    let sent = outgoing.send().await;
     let upstream = match sent {
         Ok(r) => r,
         Err(e) => {

@@ -57,7 +57,10 @@ impl AppState {
 
 /// valet's routes: path and method (S5). The router and the preflight check both read
 /// this table, so a preflight is allowed exactly for what a real request may do.
-pub const ROUTES: &[(&str, Method)] = &[("/v1/chat/completions", Method::POST)];
+pub const ROUTES: &[(&str, Method)] = &[
+    ("/v1/chat/completions", Method::POST),
+    ("/v1/responses", Method::POST),
+];
 
 /// The whole HTTP application: the pipeline front (Host, Origin, preflight, CORS)
 /// around the fixed routes, each behind the token check; everything else is 404 (S5).
@@ -66,6 +69,7 @@ pub fn app(state: AppState) -> Router {
     for (path, method) in ROUTES {
         let handler = match (*path, method) {
             ("/v1/chat/completions", &Method::POST) => post(upstream::chat_completions),
+            ("/v1/responses", &Method::POST) => post(upstream::responses),
             _ => unreachable!("every route in ROUTES has a handler"),
         };
         router = router.route(path, handler);
