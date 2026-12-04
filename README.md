@@ -12,10 +12,10 @@ It serves programs on the same machine and agents in a browser tab, such as
 
 > **Status: M1 in progress.** `POST /v1/chat/completions` and `POST /v1/responses`,
 > streamed and not, and `GET /v1/models` (OpenRouter's full list), with the Host,
-> Origin, CORS and token checks. OpenRouter's Responses API is stateless: resend the
-> conversation each time (`previous_response_id` and `store: true` get a 400). Not yet:
-> `valet token new`, model allowlists, rate limits, other listeners. See
-> [`docs/PLAN.md`](docs/PLAN.md).
+> Origin, CORS and token checks, upstream time limits, and `valet token new`.
+> OpenRouter's Responses API is stateless: resend the conversation each time
+> (`previous_response_id` and `store: true` get a 400). Not yet: model allowlists, rate
+> limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quick start
 
@@ -41,14 +41,27 @@ spending limits of its own yet, and the limit caps what any token can spend.
 
 ### 3. Make a proxy token
 
-Generate a random token. The config stores only its SHA-256, so keep the token itself
-somewhere safe: valet can't show it to you again.
+One token per client (an agent, a program). Name the client:
 
 ```sh
-TOKEN=$(openssl rand -hex 32)
-echo "token:        $TOKEN"
-echo "token_sha256: $(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)"
+target/release/valet token new waos
 ```
+
+```text
+New token for "waos". It is shown only once; valet stores only its hash.
+
+    valet_5c0e…
+
+Add this to valet.toml and restart valet:
+
+[[client]]
+name = "waos"
+token_sha256 = "…"
+```
+
+Give the `valet_…` token to the client and keep it somewhere safe: valet can't show it
+to you again. The command reads and writes no files. To revoke a token, delete its
+`[[client]]` block and restart valet.
 
 ### 4. Write the config
 
@@ -70,9 +83,10 @@ key_file = "/Users/you/.config/valet/openrouter.key"   # or: key_env = "OPENROUT
 # Browser pages allowed to call valet, exactly as the browser sends Origin.
 origins = ["https://waos.computer", "http://localhost:5173"]
 
+# The block `valet token new` printed in step 3:
 [[client]]
 name = "waos"
-token_sha256 = "<the token_sha256 from step 3>"
+token_sha256 = "…"
 ```
 
 Unknown keys are an error, so a typo doesn't silently turn a setting off.

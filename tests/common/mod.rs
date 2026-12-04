@@ -526,3 +526,32 @@ pub async fn spawn_valet_with(up: &FakeUpstream) -> TestValet {
     })
     .await
 }
+
+/// What `valet token new <name>` printed: the token, and the `[[client]]` block.
+pub struct NewToken {
+    pub token: String,
+    pub block: String,
+    pub stdout: String,
+}
+
+/// Run the real `valet token new <name>` and pick its output apart.
+pub fn valet_token_new(name: &str) -> NewToken {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_valet"))
+        .args(["token", "new", name])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    let token = stdout
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("valet_"))
+        .unwrap_or_else(|| panic!("no token in:\n{stdout}"))
+        .to_owned();
+    let block = stdout[stdout.find("[[client]]").expect("a [[client]] block")..].to_owned();
+    NewToken {
+        token,
+        block,
+        stdout,
+    }
+}

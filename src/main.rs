@@ -5,24 +5,37 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use tracing_subscriber::EnvFilter;
-use valet_proxy::{AppState, config, key};
+use valet_proxy::{AppState, config, key, token};
 
 const USAGE: &str = "usage: valet [--config <path>]
+       valet token new <name>
+
+Commands:
+  (none)            run the proxy
+  token new <name>  make a proxy token for a client called <name>; prints the token
+                    once and the [[client]] block to add to valet.toml
 
 Options:
   --config <path>   config file (default: ~/.config/valet/valet.toml)
   -h, --help        show this help";
 
 /// Parsed command line.
-struct Args {
-    config: Option<PathBuf>,
+enum Command {
+    Help,
+    Serve { config: Option<PathBuf> },
+    TokenNew { name: String },
 }
 
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut config = None;
+    let mut first = true;
     while let Some(arg) = args.next() {
+        if first && arg == "token" {
+            return parse_token_args(args);
+        }
+        first = false;
         match arg.as_str() {
-            "-h" | "--help" => return Ok(None),
+            "-h" | "--help" => return Ok(Command::Help),
             "--config" => {
                 let path = args.next().ok_or("--config needs a path")?;
                 config = Some(PathBuf::from(path));
@@ -36,7 +49,40 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             }
         }
     }
-    Ok(Some(Args { config }))
+    Ok(Command::Serve { config })
+}
+
+fn parse_token_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    match args.next().as_deref() {
+        Some("new") => {}
+        Some("-h" | "--help") => return Ok(Command::Help),
+        Some(other) => return Err(format!("unknown token command {other:?}\n\n{USAGE}")),
+        None => return Err(format!("token needs a command\n\n{USAGE}")),
+    }
+    let name = args
+        .next()
+        .ok_or_else(|| format!("token new needs a client name\n\n{USAGE}"))?;
+    if name.trim().is_empty() {
+        return Err("the client name must not be empty".into());
+    }
+    if let Some(extra) = args.next() {
+        return Err(format!(
+            "unexpected argument {extra:?}; quote a name that has spaces"
+        ));
+    }
+    Ok(Command::TokenNew { name })
+}
+
+/// `valet token new <name>` (D23): everything goes to stdout, nothing to the log, and
+/// no config file is read or written.
+fn token_new(name: &str) {
+    let token = token::generate();
+    let quoted = toml::Value::String(name.to_owned()).to_string();
+    println!(
+        "New token for {quoted}. It is shown only once; valet stores only its hash.\n\n    \
+         {token}\n\nAdd this to valet.toml and restart valet:\n\n{}",
+        token::client_block(name, &token).trim_end()
+    );
 }
 
 fn default_config_path() -> Result<PathBuf, String> {
@@ -47,11 +93,18 @@ fn default_config_path() -> Result<PathBuf, String> {
 }
 
 async fn run() -> Result<(), String> {
-    let Some(args) = parse_args(std::env::args().skip(1))? else {
-        println!("{USAGE}");
-        return Ok(());
+    let config_arg = match parse_args(std::env::args().skip(1))? {
+        Command::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Command::TokenNew { name } => {
+            token_new(&name);
+            return Ok(());
+        }
+        Command::Serve { config } => config,
     };
-    let path = match args.config {
+    let path = match config_arg {
         Some(p) => p,
         None => default_config_path()?,
     };

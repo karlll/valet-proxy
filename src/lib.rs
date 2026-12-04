@@ -8,6 +8,7 @@ pub mod cors;
 pub mod error;
 pub mod key;
 pub mod pipeline;
+pub mod token;
 pub mod upstream;
 
 use std::sync::Arc;

@@ -40,7 +40,7 @@ are *(planned)*.
 | 2 | `Origin`, if present, is in `[cors].origins` | 403, no CORS headers, logged at `info` | Absent `Origin` = non-browser client |
 | 3 | `OPTIONS` preflight → answered here | Any refused preflight: 403, no CORS headers (D6) | No token, no body, no upstream call |
 | 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST), `/v1/responses` (POST), `/v1/models` (GET; query string passed through, D22) |
-| 5 | `Authorization: Bearer <token>` matches a client | 401, OpenAI error format | SHA-256 of the token, compared in constant time |
+| 5 | `Authorization: Bearer <token>` matches a client | 401, OpenAI error format | SHA-256 of the token (`token::sha256_hex`, which `valet token new` also uses, D23), compared in constant time |
 | 6 | Client's origin rule (F15) | 403 | Browser token only with its origin; local token only without one |
 | 7 | Body read in full up to the size cap (4 MiB), then checked (D4) | 413 / 400 | Must be a JSON object; *(planned)* allowlist and extras rules (D1) |
 | 8 | Rate limit (D9) | 429 + `retry-after` | Per client, in memory |

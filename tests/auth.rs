@@ -151,3 +151,24 @@ async fn tokens_and_hashes_never_reach_the_log() {
     assert!(!log.contains("wrong-secret-token"), "{log}");
     assert!(!log.to_ascii_lowercase().contains("bearer "), "{log}");
 }
+
+/// M1 T5: a token from the real `valet token new`, with the block it printed in the
+/// config, authenticates.
+#[tokio::test]
+async fn a_token_from_valet_token_new_authenticates() {
+    let t = valet_token_new("fresh");
+    let up = spawn_upstream(Reply::Json(200, "{}".into())).await;
+    let v = spawn_valet(&ConfigBuilder {
+        base_url: up.base_url(),
+        extra: format!("\n{}", t.block),
+        ..ConfigBuilder::default()
+    })
+    .await;
+    let r = v.send(Req::post(CHAT, "{}").bearer(&t.token)).await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(up.received().len(), 1);
+    // The same token with its last hex digit changed does not.
+    let (head, last) = t.token.split_at(t.token.len() - 1);
+    let wrong = format!("{head}{}", if last == "0" { "1" } else { "0" });
+    assert_401(&v.send(Req::post(CHAT, "{}").bearer(&wrong)).await);
+}

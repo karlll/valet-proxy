@@ -11,7 +11,6 @@ use axum::http::{HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::AppState;
@@ -140,16 +139,10 @@ fn authenticate<'c>(
     if token.is_empty() {
         return None;
     }
-    let digest = Sha256::digest(token.as_bytes());
-    let mut hex = [0u8; 64];
-    for (i, b) in digest.iter().enumerate() {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        hex[2 * i] = HEX[(b >> 4) as usize];
-        hex[2 * i + 1] = HEX[(b & 0x0f) as usize];
-    }
+    let hex = crate::token::sha256_hex(token);
     let mut found = None;
     for client in &config.client {
-        if bool::from(hex.ct_eq(client.token_sha256.as_bytes())) {
+        if bool::from(hex.as_bytes().ct_eq(client.token_sha256.as_bytes())) {
             found = Some(client.name.as_str());
         }
     }
