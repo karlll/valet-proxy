@@ -74,7 +74,7 @@ proxy token; the OpenRouter key never leaves the proxy.
 D21 (OpenAI error format), D8 (the `x-stainless-*` list, taken from the `openai` npm
 package). Detailed plan: [`plans/m0.md`](plans/m0.md).
 
-## M1: local programs and the full API surface
+## M1: local programs and the full API surface — done 2026-12-04
 
 **Goal.** Local programs and SDKs work against valet for every v1 endpoint, streamed and
 not, with upstream errors passed through faithfully.
@@ -101,7 +101,7 @@ stateless (`store: true` and `previous_response_id` get a 400), so it is forward
 chat and the README says to resend the conversation. Detailed plan:
 [`plans/m1.md`](plans/m1.md).
 
-## M2: controls
+## M2: controls — done 2026-12-04
 
 **Goal.** Several named clients, each limited to its origins, models and request rate,
 with redacted structured logs.
