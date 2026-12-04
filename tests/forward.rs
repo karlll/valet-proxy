@@ -102,7 +102,8 @@ async fn upstream_headers_other_than_content_type_are_dropped() {
     let v = spawn_valet_with(&up).await;
     let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(r.header("set-cookie"), None);
-    assert_eq!(r.header("x-ratelimit-remaining"), None);
+    // The fake upstream sends `x-ratelimit-remaining: 0`; valet's own replaces it (D9).
+    assert_eq!(r.header("x-ratelimit-remaining"), Some("59"));
 }
 
 #[tokio::test]

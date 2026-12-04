@@ -171,6 +171,17 @@ impl ApiError {
         )
     }
 
+    /// 429: the client's rate limit is used up (F14, D30). `retry-after` is added by
+    /// the caller.
+    pub fn rate_limited(retry_after_s: u64) -> Self {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "requests",
+            "rate_limit_exceeded",
+            format!("rate limit for this proxy token reached; retry in {retry_after_s} s"),
+        )
+    }
+
     /// 502: the upstream's `/v1/models` answer could not be filtered: not a JSON object
     /// with a `data` array, unreadable, or over 16 MiB (D32).
     pub fn upstream_invalid_response() -> Self {

@@ -13,8 +13,8 @@ It serves programs on the same machine and agents in a browser tab, such as
 > **Status: M1.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
 > not, and `GET /v1/models`, with the Host, Origin, CORS and
 > token checks, upstream time limits, and `valet token new`. From M2 so far: per-client
-> origins, model allowlists and paid extras on chat and Responses, and `/v1/models`
-> filtered per client. Not yet: rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+> origins, model allowlists and paid extras on chat and Responses, `/v1/models`
+> filtered per client, and per-client rate limits. Not yet: other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quick start
 
@@ -98,6 +98,12 @@ M1 without it doesn't load, and the error says what to add. A chat or Responses 
 must name a model, and every model in it (`model` and the fallback list `models`) must
 match. Suffixes are matched separately: `:free`, `:floor` and `:exacto` are always
 allowed; others need an `extras` entry.
+
+Each client may make `requests_per_minute` requests (default 60), refilled
+continuously, so a burst of up to that many is fine. Every response to a valid token
+carries `x-ratelimit-remaining` (requests left now) and `x-ratelimit-reset` (seconds
+until the full allowance is back); over the limit, valet answers 429 with `retry-after`.
+Only requests valet would forward count: a refused one costs nothing.
 
 `extras` (default none) allows paid add-ons: `web_search` (the `:online` suffix, the
 `web` plugin, `web_search_options` and web-search tools), `nitro` (the `:nitro` suffix),
@@ -215,6 +221,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 | 403 `extra_not_allowed` | A suffix, plugin, tool type or `web_search_options` the client's `extras` don't allow; the message names the entry to add |
 | 400 `invalid_request` | `model`, `models`, `plugins` or `tools` has the wrong JSON shape |
 | 403 `origin_not_allowed`, `refused: origin not allowed for client` in valet's log | The token is valid but not from here: a browser page's origin isn't in that client's `origins`, or a local program used a browser client's token (or the reverse). The log names the client and origin |
+| 429 `rate_limit_exceeded` | The client used up its `requests_per_minute`; wait `retry-after` seconds, or raise the limit |
 | 502 `upstream_unreachable` | valet can't reach OpenRouter, or couldn't connect within 10 s |
 | 502 `upstream_invalid_response`, `upstream model list not usable` in valet's log | OpenRouter's `/v1/models` answer was not a JSON list valet could filter, or was over 16 MiB |
 | 504 `upstream_timeout` | OpenRouter sent no response within 600 s |

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 
@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 use crate::AppState;
 use crate::error::ApiError;
 use crate::pipeline::ClientName;
+use crate::ratelimit::{self, Verdict};
 
 /// Largest request body accepted (plan choice 4); configurable from M3.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -212,6 +213,22 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         outgoing = outgoing.header(CONTENT_TYPE, content_type).body(body);
     }
 
+    // 8. Rate limit (D30): only a request that passed every other check takes a token.
+    let rate = match state.limiter().take(client_name, std::time::Instant::now()) {
+        Verdict::Allowed(rate) => rate,
+        Verdict::Limited {
+            state: rate,
+            retry_after_s,
+        } => {
+            tracing::info!(client = client_name, retry_after_s, "refused: rate limit");
+            let mut resp = ApiError::rate_limited(retry_after_s).into_response();
+            resp.headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(retry_after_s));
+            set_rate_headers(&mut resp, rate);
+            return with_model(resp, requested_model);
+        }
+    };
+
     // Dropping the timed-out future drops the upstream request.
     let sent = match tokio::time::timeout(state.timeouts().headers, outgoing.send()).await {
         Ok(sent) => sent,
@@ -238,7 +255,7 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
             Ok(bytes) => filter_models(&bytes, |id| policy.model_allowed(id).is_ok()),
             Err(e) => Err(e),
         };
-        return match filtered {
+        let mut resp = match filtered {
             Ok(json) => ([(CONTENT_TYPE, "application/json")], json).into_response(),
             Err(reason) => {
                 // Never the body: it is the upstream's, and may be anything.
@@ -246,6 +263,8 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
                 ApiError::upstream_invalid_response().into_response()
             }
         };
+        set_rate_headers(&mut resp, rate);
+        return resp;
     }
 
     let mut resp = Response::builder().status(upstream.status());
@@ -256,11 +275,29 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
     let mut resp = resp
         .body(Body::from_stream(body))
         .expect("status and content-type come from a valid response");
-    if let Some(model) = requested_model {
+    set_rate_headers(&mut resp, rate);
+    with_model(resp, requested_model)
+}
+
+/// `resp` with the [`RequestedModel`] extension, if there is one.
+fn with_model(mut resp: Response, model: Option<RequestedModel>) -> Response {
+    if let Some(model) = model {
         resp.extensions_mut().insert(model);
     }
     resp
 }
+
+/// `x-ratelimit-remaining` and `x-ratelimit-reset` from the limiter (D9). Upstream's
+/// own are never copied.
+pub fn set_rate_headers(resp: &mut Response, rate: ratelimit::State) {
+    let headers = resp.headers_mut();
+    headers.insert(X_RATELIMIT_REMAINING, HeaderValue::from(rate.remaining));
+    headers.insert(X_RATELIMIT_RESET, HeaderValue::from(rate.reset_s));
+}
+
+/// The proxy's rate-limit headers (D9).
+pub const X_RATELIMIT_REMAINING: HeaderName = HeaderName::from_static("x-ratelimit-remaining");
+pub const X_RATELIMIT_RESET: HeaderName = HeaderName::from_static("x-ratelimit-reset");
 
 /// Read `stream` whole, failing once it passes `cap` bytes.
 async fn read_capped<S>(stream: S, cap: usize) -> Result<Vec<u8>, &'static str>

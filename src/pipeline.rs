@@ -16,6 +16,7 @@ use subtle::ConstantTimeEq;
 use crate::AppState;
 use crate::cors;
 use crate::error::ApiError;
+use crate::upstream::{X_RATELIMIT_REMAINING, set_rate_headers};
 
 /// Host and Origin checks, then the rest of the router; CORS headers on the response
 /// when the origin was allowed.
@@ -110,7 +111,9 @@ pub async fn access_log(req: Request, next: Next) -> Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientName(pub String);
 
-/// Pipeline steps 5 and 6. Step 5 (F4, S2): `Authorization: Bearer <token>` must hash
+/// Pipeline steps 5 and 6, and the rate-limit headers on every response to an
+/// authenticated client (D9): from `forward`'s token if it took one, otherwise from the
+/// bucket as it stands (a refusal at step 6 or 7 takes no token). Step 5 (F4, S2): `Authorization: Bearer <token>` must hash
 /// to one of the configured clients' `token_sha256`. Step 6 (F15, D34): the client's
 /// origin rule: a client without `origins` is a local program and is refused with any
 /// `Origin`; a browser client must send one of its own origins. Runs only for matched
@@ -134,13 +137,25 @@ pub async fn auth(State(state): State<AppState>, mut req: Request, next: Next) -
         );
         let mut resp = ApiError::client_origin_not_allowed().into_response();
         resp.extensions_mut().insert(ClientName(found.name.clone()));
+        add_rate_headers(&state, &found.name, &mut resp);
         return resp;
     }
     let client = ClientName(found.name.clone());
     req.extensions_mut().insert(client.clone());
     let mut resp = next.run(req).await;
+    add_rate_headers(&state, &found.name, &mut resp);
     resp.extensions_mut().insert(client);
     resp
+}
+
+/// The bucket's state as rate-limit headers, unless `forward` already set them.
+fn add_rate_headers(state: &AppState, client: &str, resp: &mut Response) {
+    if resp.headers().contains_key(X_RATELIMIT_REMAINING) {
+        return;
+    }
+    if let Some(rate) = state.limiter().peek(client, Instant::now()) {
+        set_rate_headers(resp, rate);
+    }
 }
 
 /// The matching client, or `None`. The token is hashed first, so comparison

@@ -10,6 +10,7 @@ pub mod error;
 pub mod key;
 pub mod pipeline;
 pub mod policy;
+pub mod ratelimit;
 pub mod token;
 pub mod upstream;
 
@@ -25,6 +26,7 @@ use crate::config::Config;
 use crate::error::ApiError;
 use crate::key::UpstreamKey;
 use crate::policy::Policy;
+use crate::ratelimit::Limiter;
 use crate::upstream::Timeouts;
 
 /// Shared, read-only state for every request.
@@ -38,6 +40,8 @@ struct Inner {
     http: reqwest::Client,
     /// Each client's [`Policy`], by name, built at startup.
     policies: HashMap<String, Policy>,
+    /// Every client's rate-limit bucket (D30).
+    limiter: Limiter,
 }
 
 impl AppState {
@@ -54,6 +58,7 @@ impl AppState {
                 .iter()
                 .map(|c| (c.name.clone(), Policy::from_client(c)))
                 .collect(),
+            limiter: Limiter::new(&config.client),
             config,
             key,
             timeouts,
@@ -83,6 +88,11 @@ impl AppState {
     /// The policy of the client named `name`, if there is one.
     pub fn policy(&self, name: &str) -> Option<&Policy> {
         self.0.policies.get(name)
+    }
+
+    /// The per-client rate limiter.
+    pub fn limiter(&self) -> &Limiter {
+        &self.0.limiter
     }
 
     /// The shared upstream HTTP client.
