@@ -66,6 +66,10 @@ pub struct Upstream {
     pub base_url: Url,
     pub key_env: Option<String>,
     pub key_file: Option<PathBuf>,
+    /// Sent upstream as `HTTP-Referer` when set (D5): an `http(s)` URL naming the app.
+    pub referer: Option<String>,
+    /// Sent upstream as `X-Title` when set (D5): the app's name on OpenRouter.
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -226,6 +230,16 @@ impl Config {
                 "must not contain credentials; the key is read from key_env or key_file",
             ));
         }
+        if let Some(referer) = &u.referer {
+            header_text("upstream.referer", referer)?;
+            match Url::parse(referer) {
+                Ok(url) if matches!(url.scheme(), "http" | "https") => {}
+                _ => return Err(invalid("upstream.referer", "must be an http or https URL")),
+            }
+        }
+        if let Some(title) = &u.title {
+            header_text("upstream.title", title)?;
+        }
         match (&u.key_env, &u.key_file) {
             (None, None) => Err(invalid(
                 "upstream",
@@ -324,6 +338,24 @@ fn check_origin(o: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A config value sent as an HTTP header value: not empty, printable ASCII only
+/// (spaces allowed inside), no leading or trailing space.
+fn header_text(key: &str, value: &str) -> Result<(), ValidationError> {
+    if value.is_empty() || value.trim() != value {
+        return Err(invalid(
+            key,
+            "must not be empty or start or end with a space",
+        ));
+    }
+    if !value.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(invalid(
+            key,
+            "must be printable ASCII (it is sent as a header value)",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,8 +395,9 @@ token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
         assert_eq!(c.client[0].name, "waos");
     }
 
-    /// The PRD's example config without the keys of later milestones loads, and the
-    /// CORS defaults apply where it leaves them out.
+    /// The PRD's example config without the keys of later milestones loads (its whole
+    /// `[upstream]` section included), and the CORS defaults apply where it leaves them
+    /// out.
     #[test]
     fn prd_example_without_later_keys_loads() {
         let text = r#"
@@ -375,6 +408,8 @@ hosts = ["127.0.0.1:8080"]              # accepted Host values (F11)
 [upstream]
 base_url = "https://openrouter.ai/api/v1"
 key_env = "OPENROUTER_API_KEY"          # or key_file = "..." (mode 0600); exactly one
+referer = "https://example.local"
+title = "valet"
 
 [cors]
 origins = ["https://waos.computer", "http://localhost:5173"]
@@ -389,6 +424,8 @@ name = "waos"                           # agents in waos: only with this origin
 token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752"
 "#;
         let c = validated(text).unwrap();
+        assert_eq!(c.upstream.referer.as_deref(), Some("https://example.local"));
+        assert_eq!(c.upstream.title.as_deref(), Some("valet"));
         assert_eq!(c.cors.allow_headers, DEFAULT_ALLOW_HEADERS);
         assert_eq!(c.cors.expose_headers, DEFAULT_EXPOSE_HEADERS);
         assert_eq!(c.cors.max_age_seconds, 600);
@@ -512,6 +549,51 @@ token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752
         assert_eq!(error_key(&text), "upstream.base_url");
         let text = VALID.replace("[upstream]\n", "[upstream]\nbase_url = \"ftp://x/\"\n");
         assert_eq!(error_key(&text), "upstream.base_url");
+    }
+
+    fn with_upstream_line(line: &str) -> String {
+        VALID.replace("[upstream]\n", &format!("[upstream]\n{line}\n"))
+    }
+
+    #[test]
+    fn attribution_is_optional() {
+        let c = validated(VALID).unwrap();
+        assert_eq!(c.upstream.referer, None);
+        assert_eq!(c.upstream.title, None);
+        let c = validated(&with_upstream_line("title = \"My Agent 2\"")).unwrap();
+        assert_eq!(c.upstream.title.as_deref(), Some("My Agent 2"));
+    }
+
+    #[test]
+    fn referer_must_be_an_http_url() {
+        for value in ["not a url", "ftp://example.local/", "example.local", ""] {
+            let text = with_upstream_line(&format!("referer = {value:?}"));
+            assert_eq!(error_key(&text), "upstream.referer", "{value:?}");
+        }
+        let c = validated(&with_upstream_line(
+            "referer = \"http://localhost:3000/app\"",
+        ))
+        .unwrap();
+        assert_eq!(
+            c.upstream.referer.as_deref(),
+            Some("http://localhost:3000/app")
+        );
+    }
+
+    #[test]
+    fn title_must_be_a_printable_ascii_header_value() {
+        for value in [
+            "a\nb",
+            "a\rb",
+            "tab\there",
+            "",
+            " lead",
+            "trail ",
+            "caf\u{e9}",
+        ] {
+            let text = with_upstream_line(&format!("title = {value:?}"));
+            assert_eq!(error_key(&text), "upstream.title", "{value:?}");
+        }
     }
 
     fn with_origins(list: &str) -> String {

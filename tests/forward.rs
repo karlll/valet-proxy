@@ -1,4 +1,5 @@
-//! M0 T6: forwarding to the upstream, and streaming the response back.
+//! M0 T6: forwarding to the upstream, and streaming the response back; M1 T4:
+//! attribution headers from config.
 
 mod common;
 
@@ -228,4 +229,86 @@ async fn non_object_bodies_are_400_and_not_forwarded() {
         assert_eq!(r.error_code(), "invalid_json", "{body:?}");
     }
     assert!(up.received().is_empty());
+}
+
+async fn valet_with_attribution(up: &FakeUpstream) -> TestValet {
+    spawn_valet(&ConfigBuilder {
+        base_url: up.base_url(),
+        upstream_extra: "referer = \"https://example.local\"\ntitle = \"valet test\"".into(),
+        ..ConfigBuilder::default()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn attribution_headers_come_from_config() {
+    let up = spawn_upstream(ok_json()).await;
+    let v = valet_with_attribution(&up).await;
+    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    assert_eq!(r.status, 200);
+    let got = &up.received()[0];
+    assert_eq!(got.header("http-referer"), Some("https://example.local"));
+    assert_eq!(got.header("x-title"), Some("valet test"));
+}
+
+#[tokio::test]
+async fn config_attribution_overrides_the_clients() {
+    let up = spawn_upstream(ok_json()).await;
+    let v = valet_with_attribution(&up).await;
+    let r = v
+        .send(
+            Req::post(CHAT, "{}")
+                .bearer(TOKEN)
+                .header("HTTP-Referer", "https://agent.example")
+                .header("X-Title", "agent"),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let got = &up.received()[0];
+    let values = |name: &str| -> Vec<&str> {
+        got.headers
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    };
+    assert_eq!(values("http-referer"), ["https://example.local"]);
+    assert_eq!(values("x-title"), ["valet test"]);
+}
+
+#[tokio::test]
+async fn attribution_is_sent_on_every_endpoint() {
+    let up = spawn_upstream(ok_json()).await;
+    let v = valet_with_attribution(&up).await;
+    v.send(Req::post("/v1/responses", "{}").bearer(TOKEN)).await;
+    v.send(Req::get("/v1/models").bearer(TOKEN)).await;
+    let got = up.received();
+    assert_eq!(got.len(), 2);
+    for g in &got {
+        assert_eq!(
+            g.header("http-referer"),
+            Some("https://example.local"),
+            "{}",
+            g.path
+        );
+        assert_eq!(g.header("x-title"), Some("valet test"), "{}", g.path);
+    }
+}
+
+#[tokio::test]
+async fn without_config_no_attribution_reaches_upstream() {
+    let up = spawn_upstream(ok_json()).await;
+    let v = spawn_valet_with(&up).await;
+    let r = v
+        .send(
+            Req::post(CHAT, "{}")
+                .bearer(TOKEN)
+                .header("HTTP-Referer", "https://agent.example")
+                .header("X-Title", "agent"),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let got = &up.received()[0];
+    assert_eq!(got.header("http-referer"), None);
+    assert_eq!(got.header("x-title"), None);
 }

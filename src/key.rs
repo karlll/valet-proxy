@@ -149,6 +149,8 @@ mod tests {
             base_url: url::Url::parse("https://openrouter.ai/api/v1").unwrap(),
             key_env: Some(name.to_owned()),
             key_file: None,
+            referer: None,
+            title: None,
         }
     }
 
@@ -157,6 +159,8 @@ mod tests {
             base_url: url::Url::parse("https://openrouter.ai/api/v1").unwrap(),
             key_env: None,
             key_file: Some(path.to_owned()),
+            referer: None,
+            title: None,
         }
     }
 

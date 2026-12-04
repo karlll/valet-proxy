@@ -27,6 +27,8 @@ pub const DEV: &str = "http://localhost:5173";
 pub struct ConfigBuilder {
     pub origins: Vec<String>,
     pub base_url: String,
+    /// Extra raw TOML lines in the `[upstream]` table (e.g. `title = "x"`).
+    pub upstream_extra: String,
     /// Extra raw TOML appended at the end (e.g. more `[[client]]` tables).
     pub extra: String,
 }
@@ -38,6 +40,7 @@ impl Default for ConfigBuilder {
             // Nothing listens on the discard port: a request that gets this far ends in
             // a quick 502, and no test ever reaches the real OpenRouter.
             base_url: "http://127.0.0.1:9/api/v1".into(),
+            upstream_extra: String::new(),
             extra: String::new(),
         }
     }
@@ -60,6 +63,7 @@ hosts = ["{addr}"]
 [upstream]
 base_url = "{base_url}"
 key_env = "VALET_TEST_KEY"
+{upstream_extra}
 
 [cors]
 origins = [{origins}]
@@ -69,6 +73,7 @@ name = "test"
 token_sha256 = "{TOKEN_SHA256}"
 {extra}"#,
             base_url = self.base_url,
+            upstream_extra = self.upstream_extra,
             extra = self.extra,
         );
         let mut c = config::parse(&text).expect("test config parses");

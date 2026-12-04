@@ -128,6 +128,19 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         .http()
         .request(method, url)
         .header(AUTHORIZATION, state.key().bearer());
+    // Attribution from config only (D5); the client's own values were never copied.
+    let upstream_config = &state.config().upstream;
+    for (name, value) in [
+        ("http-referer", &upstream_config.referer),
+        ("x-title", &upstream_config.title),
+    ] {
+        if let Some(value) = value.as_deref() {
+            // Validated as printable ASCII at startup, so always a valid header value.
+            if let Ok(value) = HeaderValue::from_str(value) {
+                outgoing = outgoing.header(name, value);
+            }
+        }
+    }
 
     if endpoint.reads_body {
         let content_type = req

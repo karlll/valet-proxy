@@ -61,6 +61,10 @@ hosts = ["127.0.0.1:8080"]          # accepted Host values
 
 [upstream]
 key_file = "/Users/you/.config/valet/openrouter.key"   # or: key_env = "OPENROUTER_API_KEY"
+# Optional: how your calls show up on OpenRouter (sent as HTTP-Referer and X-Title).
+# Clients can't set these; valet drops theirs.
+# referer = "https://example.local"
+# title = "valet"
 
 [cors]
 # Browser pages allowed to call valet, exactly as the browser sends Origin.

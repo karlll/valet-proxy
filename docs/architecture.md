@@ -54,8 +54,9 @@ Every response to an allowed origin, errors included, carries
 **Outgoing to OpenRouter**, built from scratch rather than copied:
 
 - `Authorization: Bearer <OpenRouter key>`
-- `Content-Type` from the client
-- *(planned, M1)* `HTTP-Referer` and `X-Title` from `[upstream]` config, if set (D5)
+- `Content-Type` from the client (not on `GET /v1/models`, which has no body)
+- `HTTP-Referer` and `X-Title` from `[upstream] referer` and `title`, each only if set
+  (D5). Startup checks that `referer` is an `http(s)` URL and both are printable ASCII.
 
 Everything else the client sent is dropped: `Authorization`, `Cookie`, `Origin`,
 `Referer`, `HTTP-Referer`, `X-Title`, `X-Api-Key`, `x-stainless-*`, hop-by-hop headers.
