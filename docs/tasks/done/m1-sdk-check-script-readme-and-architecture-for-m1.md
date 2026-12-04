@@ -3,7 +3,7 @@ id: "1c2b4e4f-70a5-4bfa-911b-30561815578c"
 number: 14
 title: "M1: SDK check script, README and architecture for M1"
 createdAt: "2026-12-03T20:43:51.445237Z"
-updatedAt: "2026-12-04T19:31:48.951204Z"
+updatedAt: "2026-12-04T19:41:25.068806Z"
 assignees:
 - "Claude Code"
 categories:
@@ -33,7 +33,7 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 ## Acceptance Criteria
 
 - [x] `scripts/sdk_check.py` in self-contained mode prints `ok` for all five checks (run by the agent in a throwaway venv; output in the card).
-- [ ] Hand check by Karl (the exit demo): the same script in `--base-url` mode against valet with the real key prints `ok` for all five.
+- [x] Hand check by Karl (the exit demo): the same script in `--base-url` mode against valet with the real key prints `ok` for all five.
 - [x] README commands checked against the binary (`valet token new`, config keys).
 - [x] Standard gates pass (except the known flaky 401 reset, #15).
 
@@ -58,3 +58,4 @@ ok models
 - `docs/architecture.md`: *Covers: M1*; § 4 mentions `referer`/`title`; § 4a describes the wider key-leak test.
 - `tests/no_key_leak.rs` gains `200 responses`, `504 timeout` and `idle cut` (an M1 exit criterion: "the key-leak test covers the new endpoints"). 20 scenarios, no leaks.
 - `cargo test`: `needs_a_token` and `each_token_authenticates_as_its_own_client` each failed once, with the #15 reset at `tests/common/mod.rs:216`; reruns passed.
+- Exit demo, 2026-12-04: Karl confirmed every step (token, five `ok` against real OpenRouter, streamed Responses from waos).
