@@ -9,9 +9,11 @@ pub mod drain;
 pub mod error;
 pub mod key;
 pub mod pipeline;
+pub mod policy;
 pub mod token;
 pub mod upstream;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -22,6 +24,7 @@ use axum::routing::{get, post};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::key::UpstreamKey;
+use crate::policy::Policy;
 use crate::upstream::Timeouts;
 
 /// Shared, read-only state for every request.
@@ -33,6 +36,8 @@ struct Inner {
     key: UpstreamKey,
     timeouts: Timeouts,
     http: reqwest::Client,
+    /// Each client's [`Policy`], by name, built at startup.
+    policies: HashMap<String, Policy>,
 }
 
 impl AppState {
@@ -44,6 +49,11 @@ impl AppState {
     fn build(config: Config, key: UpstreamKey, timeouts: Timeouts) -> Self {
         AppState(Arc::new(Inner {
             http: upstream::client(&timeouts),
+            policies: config
+                .client
+                .iter()
+                .map(|c| (c.name.clone(), Policy::from_client(c)))
+                .collect(),
             config,
             key,
             timeouts,
@@ -68,6 +78,11 @@ impl AppState {
 
     pub fn key(&self) -> &UpstreamKey {
         &self.0.key
+    }
+
+    /// The policy of the client named `name`, if there is one.
+    pub fn policy(&self, name: &str) -> Option<&Policy> {
+        self.0.policies.get(name)
     }
 
     /// The shared upstream HTTP client.

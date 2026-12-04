@@ -49,7 +49,7 @@ async fn streamed_call_arrives_chunk_by_chunk() {
     let resp = reqwest::Client::new()
         .post(format!("http://{}{RESPONSES}", v.addr))
         .bearer_auth(TOKEN)
-        .body(r#"{"input":"hi","stream":true}"#)
+        .body(r#"{"model":"test/model","input":"hi","stream":true}"#)
         .send()
         .await
         .unwrap();
@@ -86,7 +86,7 @@ async fn upstream_400_passes_through_with_cors_headers() {
         .send(
             Req::post(
                 RESPONSES,
-                r#"{"input":"hi","previous_response_id":"resp_0"}"#,
+                r#"{"model":"test/model","input":"hi","previous_response_id":"resp_0"}"#,
             )
             .bearer(BROWSER_TOKEN)
             .origin(WAOS),
@@ -115,7 +115,7 @@ async fn body_rules_are_the_same_as_for_chat() {
 async fn needs_a_token() {
     let up = spawn_upstream(Reply::Json(200, "{}".into())).await;
     let v = spawn_valet_with(&up).await;
-    let r = v.send(Req::post(RESPONSES, "{}")).await;
+    let r = v.send(Req::post(RESPONSES, BODY)).await;
     assert_eq!(r.status, 401);
     assert!(up.received().is_empty());
 }

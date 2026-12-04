@@ -35,7 +35,7 @@ fn assert_refused(r: &Resp) {
 async fn browser_client_with_its_origin_reaches_upstream() {
     let (up, v) = setup().await;
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(WAOS))
+        .send(Req::post(CHAT, BODY).bearer(BROWSER_TOKEN).origin(WAOS))
         .await;
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(r.header("access-control-allow-origin"), Some(WAOS));
@@ -45,7 +45,7 @@ async fn browser_client_with_its_origin_reaches_upstream() {
 #[tokio::test]
 async fn browser_client_without_origin_is_403() {
     let (up, v) = setup().await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(BROWSER_TOKEN)).await;
     assert_refused(&r);
     assert!(!r.has_any_cors_header());
     assert!(up.received().is_empty());
@@ -55,7 +55,7 @@ async fn browser_client_without_origin_is_403() {
 async fn browser_client_from_another_allowed_origin_is_403_with_cors_headers() {
     let (up, v) = setup().await;
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(DEV))
+        .send(Req::post(CHAT, BODY).bearer(BROWSER_TOKEN).origin(DEV))
         .await;
     assert_refused(&r);
     // DEV is in `[cors].origins`, so the browser can read the refusal (plan choice 3).
@@ -67,7 +67,7 @@ async fn browser_client_from_another_allowed_origin_is_403_with_cors_headers() {
 #[tokio::test]
 async fn local_client_without_origin_reaches_upstream() {
     let (up, v) = setup().await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(r.status, 200, "{}", r.text());
     assert!(!r.has_any_cors_header());
     assert_eq!(up.received().len(), 1);
@@ -77,7 +77,7 @@ async fn local_client_without_origin_reaches_upstream() {
 async fn local_client_from_a_browser_is_403_with_cors_headers() {
     let (up, v) = setup().await;
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(TOKEN).origin(WAOS))
+        .send(Req::post(CHAT, BODY).bearer(TOKEN).origin(WAOS))
         .await;
     assert_refused(&r);
     assert_eq!(r.header("access-control-allow-origin"), Some(WAOS));
@@ -120,7 +120,7 @@ async fn an_unknown_token_is_still_401_not_403() {
     // Step 5 before step 6: a wrong token from a browser says nothing about origins.
     let (_up, v) = setup().await;
     let r = v
-        .send(Req::post(CHAT, "{}").bearer("wrong").origin(DEV))
+        .send(Req::post(CHAT, BODY).bearer("wrong").origin(DEV))
         .await;
     assert_eq!(r.status, 401);
     assert_eq!(r.error_code(), "invalid_api_key");
@@ -130,7 +130,7 @@ async fn an_unknown_token_is_still_401_not_403() {
 async fn the_refusal_is_logged_with_client_and_origin() {
     let logs = capture_logs();
     let (_up, v) = setup().await;
-    v.send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(DEV))
+    v.send(Req::post(CHAT, BODY).bearer(BROWSER_TOKEN).origin(DEV))
         .await;
     let log = logs.text();
     let line = log

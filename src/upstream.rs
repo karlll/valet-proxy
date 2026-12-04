@@ -18,8 +18,11 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Stream, StreamExt};
 
+use serde_json::{Map, Value};
+
 use crate::AppState;
 use crate::error::ApiError;
+use crate::pipeline::ClientName;
 
 /// Largest request body accepted (plan choice 4); configurable from M3.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -69,12 +72,15 @@ pub struct Endpoint {
     /// endpoint without a body is a `GET`: its query string is passed through instead,
     /// and no `Content-Type` is sent.
     pub reads_body: bool,
+    /// Whether the parsed body goes through the client's [`crate::policy::Policy::check_body`].
+    pub checks_policy: bool,
 }
 
 /// `POST /v1/chat/completions`.
 pub const CHAT: Endpoint = Endpoint {
     upstream_path: "chat/completions",
     reads_body: true,
+    checks_policy: true,
 };
 
 /// `POST /v1/responses`. OpenRouter's Responses API is stateless; its refusal of
@@ -82,13 +88,20 @@ pub const CHAT: Endpoint = Endpoint {
 pub const RESPONSES: Endpoint = Endpoint {
     upstream_path: "responses",
     reads_body: true,
+    checks_policy: true,
 };
 
 /// `GET /v1/models`: OpenRouter's model list, unfiltered (D22).
 pub const MODELS: Endpoint = Endpoint {
     upstream_path: "models",
     reads_body: false,
+    checks_policy: false,
 };
+
+/// The model a forwarded request asked for, set on the response after the body check
+/// passed, for the access log (T6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestedModel(pub String);
 
 /// `POST /v1/chat/completions`: check the body, forward it with the real key, and
 /// stream the upstream response back.
@@ -124,6 +137,8 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         url.push('?');
         url.push_str(query);
     }
+    let client = req.extensions().get::<ClientName>().cloned();
+    let mut requested_model = None;
     let mut outgoing = state
         .http()
         .request(method, url)
@@ -155,8 +170,32 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
             Err(e) if is_length_limit(&e) => return ApiError::body_too_large().into_response(),
             Err(_) => return ApiError::unreadable_body().into_response(),
         };
-        if serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body).is_err() {
+        let Ok(parsed) = serde_json::from_slice::<Map<String, Value>>(&body) else {
             return ApiError::invalid_json().into_response();
+        };
+        if endpoint.checks_policy {
+            // Plan choice 2: the parsed copy is checked; the bytes go upstream as sent.
+            // `auth` ran before every handler, so the client is a configured one.
+            let Some((name, policy)) = client
+                .as_ref()
+                .and_then(|c| Some((c.0.as_str(), state.policy(&c.0)?)))
+            else {
+                return ApiError::invalid_api_key().into_response();
+            };
+            if let Err(refusal) = policy.check_body(&parsed) {
+                let error = ApiError::from(&refusal);
+                tracing::info!(
+                    client = name,
+                    code = error.code,
+                    refused = ?refusal.name(),
+                    "refused: request not allowed for client",
+                );
+                return error.into_response();
+            }
+            requested_model = parsed
+                .get("model")
+                .and_then(Value::as_str)
+                .map(|m| RequestedModel(m.to_owned()));
         }
         outgoing = outgoing.header(CONTENT_TYPE, content_type).body(body);
     }
@@ -186,8 +225,13 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         resp = resp.header(CONTENT_TYPE, ct);
     }
     let body = idle_limited(upstream.bytes_stream(), state.timeouts().stream_idle);
-    resp.body(Body::from_stream(body))
-        .expect("status and content-type come from a valid response")
+    let mut resp = resp
+        .body(Body::from_stream(body))
+        .expect("status and content-type come from a valid response");
+    if let Some(model) = requested_model {
+        resp.extensions_mut().insert(model);
+    }
+    resp
 }
 
 /// `stream`, but each item must arrive within `idle` of the previous one. Otherwise it

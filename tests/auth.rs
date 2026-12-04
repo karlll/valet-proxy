@@ -27,7 +27,7 @@ fn assert_401(r: &Resp) {
 #[tokio::test]
 async fn valid_token_reaches_the_handler() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(
         r.status, 502,
         "past auth: forwarded to the closed test port"
@@ -38,7 +38,7 @@ async fn valid_token_reaches_the_handler() {
 async fn bearer_scheme_is_case_insensitive() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
     let r = v
-        .send(Req::post(CHAT, "{}").header("Authorization", &format!("bearer {TOKEN}")))
+        .send(Req::post(CHAT, BODY).header("Authorization", &format!("bearer {TOKEN}")))
         .await;
     assert_eq!(r.status, 502);
 }
@@ -46,13 +46,13 @@ async fn bearer_scheme_is_case_insensitive() {
 #[tokio::test]
 async fn wrong_token_is_401() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    assert_401(&v.send(Req::post(CHAT, "{}").bearer("wrong")).await);
+    assert_401(&v.send(Req::post(CHAT, BODY).bearer("wrong")).await);
 }
 
 #[tokio::test]
 async fn missing_header_is_401() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    assert_401(&v.send(Req::post(CHAT, "{}")).await);
+    assert_401(&v.send(Req::post(CHAT, BODY)).await);
 }
 
 #[tokio::test]
@@ -66,7 +66,7 @@ async fn other_schemes_and_malformed_values_are_401() {
         &format!("Token {TOKEN}"),
     ] {
         let r = v
-            .send(Req::post(CHAT, "{}").header("Authorization", value))
+            .send(Req::post(CHAT, BODY).header("Authorization", value))
             .await;
         assert_401(&r);
     }
@@ -75,7 +75,7 @@ async fn other_schemes_and_malformed_values_are_401() {
 #[tokio::test]
 async fn the_hash_itself_is_not_a_token() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    assert_401(&v.send(Req::post(CHAT, "{}").bearer(TOKEN_SHA256)).await);
+    assert_401(&v.send(Req::post(CHAT, BODY).bearer(TOKEN_SHA256)).await);
 }
 
 #[tokio::test]
@@ -83,7 +83,7 @@ async fn a_401_to_an_allowed_origin_carries_cors_headers() {
     // PRD M2 criterion, brought forward: the browser must be able to read the 401.
     let v = spawn_valet(&ConfigBuilder::default()).await;
     let r = v
-        .send(Req::post(CHAT, "{}").origin(WAOS).bearer("wrong"))
+        .send(Req::post(CHAT, BODY).origin(WAOS).bearer("wrong"))
         .await;
     assert_401(&r);
     assert_eq!(r.header("access-control-allow-origin"), Some(WAOS));
@@ -93,7 +93,7 @@ async fn a_401_to_an_allowed_origin_carries_cors_headers() {
 #[tokio::test]
 async fn unknown_path_is_404_before_the_token_is_checked() {
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    let r = v.send(Req::post("/v1/other", "{}")).await;
+    let r = v.send(Req::post("/v1/other", BODY)).await;
     assert_eq!(r.status, 404);
 }
 
@@ -109,14 +109,14 @@ async fn each_token_authenticates_as_its_own_client() {
     let logs = capture_logs();
     let v = spawn_valet(&two_clients()).await;
     assert_eq!(
-        v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await.status,
+        v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await.status,
         502
     );
     assert_eq!(
-        v.send(Req::post(CHAT, "{}").bearer("other")).await.status,
+        v.send(Req::post(CHAT, BODY).bearer("other")).await.status,
         502
     );
-    assert_401(&v.send(Req::post(CHAT, "{}").bearer("neither")).await);
+    assert_401(&v.send(Req::post(CHAT, BODY).bearer("neither")).await);
     let log = logs.text();
     let request_lines: Vec<&str> = log
         .lines()
@@ -144,8 +144,8 @@ async fn each_token_authenticates_as_its_own_client() {
 async fn tokens_and_hashes_never_reach_the_log() {
     let logs = capture_logs();
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
-    v.send(Req::post(CHAT, "{}").bearer("wrong-secret-token"))
+    v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
+    v.send(Req::post(CHAT, BODY).bearer("wrong-secret-token"))
         .await;
     let log = logs.text();
     assert!(!log.is_empty());
@@ -166,11 +166,11 @@ async fn a_token_from_valet_token_new_authenticates() {
         ..ConfigBuilder::default()
     })
     .await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(&t.token)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(&t.token)).await;
     assert_eq!(r.status, 200, "{}", r.text());
     assert_eq!(up.received().len(), 1);
     // The same token with its last hex digit changed does not.
     let (head, last) = t.token.split_at(t.token.len() - 1);
     let wrong = format!("{head}{}", if last == "0" { "1" } else { "0" });
-    assert_401(&v.send(Req::post(CHAT, "{}").bearer(&wrong)).await);
+    assert_401(&v.send(Req::post(CHAT, BODY).bearer(&wrong)).await);
 }

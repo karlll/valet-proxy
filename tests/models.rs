@@ -86,7 +86,7 @@ async fn needs_a_token() {
 async fn post_is_404() {
     let up = spawn_upstream(Reply::Json(200, LIST.into())).await;
     let v = spawn_valet_with(&up).await;
-    let r = v.send(Req::post(MODELS, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(MODELS, BODY).bearer(TOKEN)).await;
     assert_eq!(r.status, 404);
     assert!(up.received().is_empty());
 }

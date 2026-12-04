@@ -61,6 +61,53 @@ impl ApiError {
         )
     }
 
+    /// 403: a model outside the client's allowlist, in `model` or `models` (F13, D1).
+    pub fn model_not_allowed(id: &str) -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "permission_error",
+            "model_not_allowed",
+            format!("the model {id:?} is not allowed for this proxy token"),
+        )
+    }
+
+    /// 403: no `model` in the body; OpenRouter would use the account's default (D34).
+    pub fn model_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "permission_error",
+            "model_not_allowed",
+            "the request must name a model".into(),
+        )
+    }
+
+    /// 403: a paid extra the client's `extras` does not allow (D28, D29). `allow_with`
+    /// is the `extras` entry that would allow it, if any.
+    pub fn extra_not_allowed(what: &str, allow_with: Option<&str>) -> Self {
+        let message = match allow_with {
+            Some(entry) => format!(
+                "{what} is not allowed for this proxy token; the client's extras would need {entry:?}"
+            ),
+            None => format!("{what} is not allowed"),
+        };
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "permission_error",
+            "extra_not_allowed",
+            message,
+        )
+    }
+
+    /// 400: a field valet checks has the wrong JSON shape.
+    pub fn invalid_request(message: &str) -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "invalid_request",
+            message.into(),
+        )
+    }
+
     /// 401: missing, malformed or unknown proxy token (F4).
     pub fn invalid_api_key() -> Self {
         Self::new(
@@ -132,6 +179,18 @@ impl ApiError {
             "upstream_timeout",
             "the upstream API did not respond in time".into(),
         )
+    }
+}
+
+impl From<&crate::policy::Refusal> for ApiError {
+    fn from(r: &crate::policy::Refusal) -> Self {
+        use crate::policy::Refusal;
+        match r {
+            Refusal::NoModel => ApiError::model_required(),
+            Refusal::Model(id) => ApiError::model_not_allowed(id),
+            Refusal::Extra(e) => ApiError::extra_not_allowed(&e.what, e.allow_with.as_deref()),
+            Refusal::Shape(m) => ApiError::invalid_request(m),
+        }
     }
 }
 

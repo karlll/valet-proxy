@@ -12,8 +12,9 @@ It serves programs on the same machine and agents in a browser tab, such as
 
 > **Status: M1.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
 > not, and `GET /v1/models` (OpenRouter's full list), with the Host, Origin, CORS and
-> token checks, upstream time limits, and `valet token new`. Not yet: model allowlists,
-> rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+> token checks, upstream time limits, and `valet token new`. From M2 so far: per-client
+> origins, and model allowlists and paid extras on chat and Responses. Not yet: a
+> filtered `/v1/models`, rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quick start
 
@@ -93,7 +94,16 @@ models = ["*"]                      # model ids this client may call; `*` matche
 Unknown keys are an error, so a typo doesn't silently turn a setting off. Each
 `[[client]]` needs `models`: the model ids it may call, where `*` matches any run of
 characters (`anthropic/*`, `openai/gpt-*`), or `["*"]` for every model. A config from
-M1 without it doesn't load, and the error says what to add.
+M1 without it doesn't load, and the error says what to add. A chat or Responses request
+must name a model, and every model in it (`model` and the fallback list `models`) must
+match. Suffixes are matched separately: `:free`, `:floor` and `:exacto` are always
+allowed; others need an `extras` entry.
+
+`extras` (default none) allows paid add-ons: `web_search` (the `:online` suffix, the
+`web` plugin, `web_search_options` and web-search tools), `nitro` (the `:nitro` suffix),
+`plugin:<id>` for another plugin, `tool:<type>` for a built-in tool type other than
+`function` (e.g. `tool:openrouter:datetime`). A request using anything else is refused
+with 403, and the message names the entry that would allow it.
 
 ### 5. Run
 
@@ -200,6 +210,9 @@ A page served from a loopback origin itself, such as the waos dev server on
 | Network error, `refused: Origin not allowed` in valet's log | The page's origin isn't in `[cors].origins`, exactly as written (scheme, host, port, no trailing slash) |
 | 421 `misdirected_host` | The client used another name for valet, such as `localhost`; the message names the address to use |
 | 401 `invalid_api_key` | Wrong or missing token, or its hash isn't in the config |
+| 403 `model_not_allowed` | The request names no model, or a model (in `model` or `models`) outside the client's `models` |
+| 403 `extra_not_allowed` | A suffix, plugin, tool type or `web_search_options` the client's `extras` don't allow; the message names the entry to add |
+| 400 `invalid_request` | `model`, `models`, `plugins` or `tools` has the wrong JSON shape |
 | 403 `origin_not_allowed`, `refused: origin not allowed for client` in valet's log | The token is valid but not from here: a browser page's origin isn't in that client's `origins`, or a local program used a browser client's token (or the reverse). The log names the client and origin |
 | 502 `upstream_unreachable` | valet can't reach OpenRouter, or couldn't connect within 10 s |
 | 504 `upstream_timeout` | OpenRouter sent no response within 600 s |

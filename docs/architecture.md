@@ -31,8 +31,11 @@ order is visible in one place; step 4 is the router built from `ROUTES` (`src/li
 step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; steps 7 and
 9 are `upstream::forward` (`src/upstream.rs`), shared by every route through an
 `Endpoint` (upstream path, whether a body is read). Step 9's time limits are
-`upstream::Timeouts` (D24), held in `AppState`. Steps 6 and 8 and the allowlist part of 7
-are *(planned)*.
+`upstream::Timeouts` (D24), held in `AppState`. Step 6 is in `pipeline::auth`, right
+after the token matched. The policy part of step 7 is `policy::Policy::check_body`
+(`src/policy.rs`; one `Policy` per client, built at startup and held in `AppState`), which
+`forward` runs on the parsed body for chat and Responses; the bytes go upstream as the
+client sent them. Step 8 is *(planned)*.
 
 A refusal before step 7 leaves the request body unread. Closing the connection with
 unread bytes makes the kernel send a TCP reset, and the client can lose the refusal
@@ -48,8 +51,8 @@ never parsed, forwarded or logged. It changes no check and no status.
 | 3 | `OPTIONS` preflight → answered here | Any refused preflight: 403, no CORS headers (D6) | No token, no body, no upstream call |
 | 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST), `/v1/responses` (POST), `/v1/models` (GET; query string passed through, D22) |
 | 5 | `Authorization: Bearer <token>` matches a client | 401, OpenAI error format | SHA-256 of the token (`token::sha256_hex`, which `valet token new` also uses, D23), compared in constant time |
-| 6 | Client's origin rule (F15) | 403 | Browser token only with its origin; local token only without one |
-| 7 | Body read in full up to the size cap (4 MiB), then checked (D4) | 413 / 400 | Must be a JSON object; *(planned)* allowlist and extras rules (D1) |
+| 6 | Client's origin rule (F15) | 403 `origin_not_allowed`, with CORS headers, logged at `info` | Browser token only with one of its origins; local token (`origins = []`) only without one |
+| 7 | Body read in full up to the size cap (4 MiB), then checked (D4); chat and Responses then against the client's policy | 413 / 400; 403 `model_not_allowed` or `extra_not_allowed`, 400 `invalid_request` for a wrong shape; policy refusals logged at `info` (client, code, refused name) | Must be a JSON object. `model` required (D34); it and every `models` entry match the client's patterns (D27); suffixes, `plugins`, `web_search_options` and non-`function` tool types need `extras` (D28, D29); other fields pass (D33) |
 | 8 | Rate limit (D9) | 429 + `retry-after` | Per client, in memory |
 | 9 | Forward upstream | 502 on proxy-side failure or no connection within 10 s; 504 if no response headers within 600 s | Response streamed back untouched (D2); client disconnect drops the upstream call (F7); more than 120 s without a body chunk cuts the response, logged at `warn` (D24) |
 
@@ -98,8 +101,9 @@ plus `[upstream] referer` and `title` (M1), and any unknown key is an error. The
   `plugin:web`, the web-search tool types and `tool:function` are refused with a hint.
 - `requests_per_minute` is 1 to 100 000, default 60 (D30). `[log] format` is `text`
   (default) or `json` (D31).
-- The config keys are checked here but take effect only as M2's tasks land: origins
-  (T2), models and extras (T3, T4), rate (T5), log format (T6).
+- Origins, models and extras are in effect (F15, step 6; D1, step 7). The other M2 keys
+  are checked here but take effect only as their tasks land: the `/v1/models` filter
+  (T4), rate (T5), log format (T6).
 
 ## 4a. The key
 

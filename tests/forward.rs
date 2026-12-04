@@ -51,7 +51,7 @@ async fn client_headers_are_not_forwarded() {
     let v = spawn_valet_with(&up).await;
     let r = v
         .send(
-            Req::post(CHAT, "{}")
+            Req::post(CHAT, BODY)
                 .bearer(BROWSER_TOKEN)
                 .origin(WAOS)
                 .header("Cookie", "session=1")
@@ -100,7 +100,7 @@ async fn client_headers_are_not_forwarded() {
 async fn upstream_headers_other_than_content_type_are_dropped() {
     let up = spawn_upstream(ok_json()).await;
     let v = spawn_valet_with(&up).await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(r.header("set-cookie"), None);
     assert_eq!(r.header("x-ratelimit-remaining"), None);
 }
@@ -116,7 +116,7 @@ async fn sse_chunks_arrive_as_they_are_sent() {
     let resp = reqwest::Client::new()
         .post(format!("http://{}{CHAT}", v.addr))
         .bearer_auth(TOKEN)
-        .body(r#"{"stream":true}"#)
+        .body(r#"{"model":"test/model","stream":true}"#)
         .send()
         .await
         .unwrap();
@@ -157,7 +157,7 @@ async fn client_disconnect_stops_the_upstream_stream() {
     let resp = reqwest::Client::new()
         .post(format!("http://{}{CHAT}", v.addr))
         .bearer_auth(TOKEN)
-        .body(r#"{"stream":true}"#)
+        .body(r#"{"model":"test/model","stream":true}"#)
         .send()
         .await
         .unwrap();
@@ -181,7 +181,7 @@ async fn upstream_errors_pass_through_with_cors_headers() {
     let up = spawn_upstream(Reply::Json(429, body.into())).await;
     let v = spawn_valet_with(&up).await;
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(WAOS))
+        .send(Req::post(CHAT, BODY).bearer(BROWSER_TOKEN).origin(WAOS))
         .await;
     assert_eq!(r.status, 429);
     assert_eq!(r.text(), body);
@@ -192,7 +192,7 @@ async fn upstream_errors_pass_through_with_cors_headers() {
 async fn unreachable_upstream_is_502() {
     // The default test config points at a closed port.
     let v = spawn_valet(&ConfigBuilder::default()).await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(r.status, 502);
     assert_eq!(r.error_code(), "upstream_unreachable");
     assert!(!r.text().contains("127.0.0.1:9"), "{}", r.text());
@@ -213,7 +213,10 @@ async fn body_over_4_mib_is_413_and_not_forwarded() {
 async fn body_just_under_the_limit_is_forwarded() {
     let up = spawn_upstream(ok_json()).await;
     let v = spawn_valet_with(&up).await;
-    let body = format!("{{\"x\":\"{}\"}}", "a".repeat(4 * 1024 * 1024 - 16));
+    let body = format!(
+        "{{\"model\":\"m\",\"x\":\"{}\"}}",
+        "a".repeat(4 * 1024 * 1024 - 32)
+    );
     let r = v.send(Req::post(CHAT, &body).bearer(TOKEN)).await;
     assert_eq!(r.status, 200);
     assert_eq!(up.received()[0].body.len(), body.len());
@@ -244,7 +247,7 @@ async fn valet_with_attribution(up: &FakeUpstream) -> TestValet {
 async fn attribution_headers_come_from_config() {
     let up = spawn_upstream(ok_json()).await;
     let v = valet_with_attribution(&up).await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(r.status, 200);
     let got = &up.received()[0];
     assert_eq!(got.header("http-referer"), Some("https://example.local"));
@@ -257,7 +260,7 @@ async fn config_attribution_overrides_the_clients() {
     let v = valet_with_attribution(&up).await;
     let r = v
         .send(
-            Req::post(CHAT, "{}")
+            Req::post(CHAT, BODY)
                 .bearer(TOKEN)
                 .header("HTTP-Referer", "https://agent.example")
                 .header("X-Title", "agent"),
@@ -280,7 +283,7 @@ async fn config_attribution_overrides_the_clients() {
 async fn attribution_is_sent_on_every_endpoint() {
     let up = spawn_upstream(ok_json()).await;
     let v = valet_with_attribution(&up).await;
-    v.send(Req::post("/v1/responses", "{}").bearer(TOKEN)).await;
+    v.send(Req::post("/v1/responses", BODY).bearer(TOKEN)).await;
     v.send(Req::get("/v1/models").bearer(TOKEN)).await;
     let got = up.received();
     assert_eq!(got.len(), 2);
@@ -301,7 +304,7 @@ async fn without_config_no_attribution_reaches_upstream() {
     let v = spawn_valet_with(&up).await;
     let r = v
         .send(
-            Req::post(CHAT, "{}")
+            Req::post(CHAT, BODY)
                 .bearer(TOKEN)
                 .header("HTTP-Referer", "https://agent.example")
                 .header("X-Title", "agent"),

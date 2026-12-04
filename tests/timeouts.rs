@@ -33,7 +33,7 @@ async fn slow_headers_are_504_in_openai_format() {
     let v = valet_for(&up, short(200, 10_000)).await;
     let start = Instant::now();
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(WAOS))
+        .send(Req::post(CHAT, BODY).bearer(BROWSER_TOKEN).origin(WAOS))
         .await;
     let took = start.elapsed();
     assert_eq!(r.status, 504, "{}", r.text());
@@ -58,7 +58,7 @@ async fn an_idle_stream_is_cut_after_the_chunks_it_sent() {
     let resp = reqwest::Client::new()
         .post(format!("http://{}{CHAT}", v.addr))
         .bearer_auth(TOKEN)
-        .body(r#"{"stream":true}"#)
+        .body(r#"{"model":"test/model","stream":true}"#)
         .send()
         .await
         .unwrap();
@@ -108,7 +108,7 @@ async fn activity_resets_the_idle_limit() {
     let resp = reqwest::Client::new()
         .post(format!("http://{}{CHAT}", v.addr))
         .bearer_auth(TOKEN)
-        .body(r#"{"stream":true}"#)
+        .body(r#"{"model":"test/model","stream":true}"#)
         .send()
         .await
         .unwrap();
@@ -121,7 +121,7 @@ async fn activity_resets_the_idle_limit() {
 #[tokio::test]
 async fn unreachable_upstream_is_still_502() {
     let v = spawn_valet_timeouts(&ConfigBuilder::default(), short(200, 200)).await;
-    let r = v.send(Req::post(CHAT, "{}").bearer(TOKEN)).await;
+    let r = v.send(Req::post(CHAT, BODY).bearer(TOKEN)).await;
     assert_eq!(r.status, 502);
     assert_eq!(r.error_code(), "upstream_unreachable");
 }

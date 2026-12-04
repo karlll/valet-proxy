@@ -120,7 +120,7 @@ async fn chat_route_forwards_after_the_checks() {
     // The default test upstream is a closed port, so a forwarded request is a 502.
     let v = spawn_valet(&ConfigBuilder::default()).await;
     let r = v
-        .send(Req::post("/v1/chat/completions", "{}").bearer(TOKEN))
+        .send(Req::post("/v1/chat/completions", BODY).bearer(TOKEN))
         .await;
     assert_eq!(r.status, 502);
 }

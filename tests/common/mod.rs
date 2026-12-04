@@ -25,6 +25,10 @@ pub const BROWSER_TOKEN: &str = "browser";
 pub const BROWSER_TOKEN_SHA256: &str =
     "d4c3e8a11256ab82a4fc72560eb4a2b0e87bad820c290dd9b03616de240aa6db";
 
+/// A request body that passes the default policy (`models = ["*"]`, D34): chat and
+/// Responses bodies must name a model.
+pub const BODY: &str = r#"{"model":"test/model"}"#;
+
 pub const WAOS: &str = "https://waos.computer";
 pub const DEV: &str = "http://localhost:5173";
 
