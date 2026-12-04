@@ -34,6 +34,13 @@ step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; st
 `upstream::Timeouts` (D24), held in `AppState`. Steps 6 and 8 and the allowlist part of 7
 are *(planned)*.
 
+A refusal before step 7 leaves the request body unread. Closing the connection with
+unread bytes makes the kernel send a TCP reset, and the client can lose the refusal
+(a network error instead of a readable 401). So `drain::drain_unread` (`src/drain.rs`),
+a layer around the whole pipeline, notices a body that nothing read and reads and drops
+up to 64 KiB of it, for at most 1 s, before the response goes out (D26). The bytes are
+never parsed, forwarded or logged. It changes no check and no status.
+
 | # | Check | Refusal | Notes |
 |---|---|---|---|
 | 1 | `Host` is one of the listener's `hosts` | 421; body names the expected address | Skipped on Unix socket listeners (D10) |
@@ -123,3 +130,4 @@ and an idle cut included) and every `trace`-level log line for it.
 | D23 | `valet token new <name>` | Prints the token once and a ready `[[client]]` block (name, `token_sha256`) to paste; never edits `valet.toml`. Token format `valet_` + 64 hex characters (32 bytes from the OS random source); the prefix makes a leaked token easy to recognise and search for. (2026-12-03, Karl) | Editing the config in place (a tool rewriting the security config; comments and layout at risk); plain hex without a prefix |
 | D24 | Upstream timeouts | Connect 10 s (a failure is 502 `upstream_unreachable`); response headers within 600 s, else 504 `upstream_timeout`; while streaming, at most 120 s without any bytes (keep-alive comments count), else the stream is cut and the connection closed, logged at `warn`. No cap on total length. Constants until M3 makes limits configurable. (2026-12-03, Karl) | Connect + headers only (a stalled stream holds a connection forever); one overall limit (cuts long legitimate streams) |
 | D25 | Checking the OpenAI Python SDK (M1 exit) | A check script run by hand in a throwaway venv drives valet with the real SDK against the fake upstream (chat streamed and not, Responses); the exit demo repeats it with the real key. Not part of `cargo test`. (2026-12-03, Karl) | Only the exit demo |
+| D26 | A refused request's unread body | Before answering, valet reads and drops up to 64 KiB of a body that nothing read, for at most 1 s, so the refusal is not lost to a TCP reset. A body declared larger is not drained; that connection may still end in a reset. Found as flaky tests (#15), reproduced by sending the body after the response. (2026-12-04, Karl: the fix recommended on #15) | Fixing only the test harness (real clients would still lose the 401); draining up to the 4 MiB body cap (more work for an unauthenticated request) |

@@ -194,7 +194,18 @@ impl Resp {
 impl TestValet {
     /// Send `req` on a fresh connection and read the whole response.
     pub async fn send(&self, req: Req) -> Resp {
-        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        self.try_send(req, None).await.unwrap()
+    }
+
+    /// Like `send`, but with `body_delay` the body follows the head only after that
+    /// pause, as from a slow client, and the response is read only after a second such
+    /// pause. I/O errors are returned rather than panicking.
+    pub async fn try_send(
+        &self,
+        req: Req,
+        body_delay: Option<std::time::Duration>,
+    ) -> std::io::Result<Resp> {
+        let mut stream = TcpStream::connect(self.addr).await?;
         let mut head = format!("{} {} HTTP/1.1\r\n", req.method, req.path);
         if !req
             .headers
@@ -210,11 +221,20 @@ impl TestValet {
             head.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
         }
         head.push_str("Connection: close\r\n\r\n");
-        stream.write_all(head.as_bytes()).await.unwrap();
-        stream.write_all(&req.body).await.unwrap();
+        stream.write_all(head.as_bytes()).await?;
+        if let Some(d) = body_delay {
+            tokio::time::sleep(d).await;
+        }
+        // The server may already have answered and closed; the response may still be
+        // readable, so a failed body write is not the end.
+        let _ = stream.write_all(&req.body).await;
+        if let Some(d) = body_delay {
+            // Give a reset from the server time to arrive before reading.
+            tokio::time::sleep(d).await;
+        }
         let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).await.unwrap();
-        parse_response(&raw)
+        stream.read_to_end(&mut raw).await?;
+        Ok(parse_response(&raw))
     }
 }
 

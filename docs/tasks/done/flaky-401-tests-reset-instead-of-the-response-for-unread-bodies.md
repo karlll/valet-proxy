@@ -3,8 +3,9 @@ id: "167007d3-8af7-49b4-a408-44bb3a800ab9"
 number: 15
 title: "Flaky 401 tests: reset instead of the response for unread bodies"
 createdAt: "2026-12-04T19:23:59.450168Z"
-updatedAt: "2026-12-04T19:23:59.450168Z"
-assignees: []
+updatedAt: "2026-12-04T19:46:44.841707Z"
+assignees:
+- "Claude Code"
 categories:
 - "standalone"
 - "pipeline"
@@ -36,13 +37,21 @@ Decision needed, recommendation first:
 
 ## Acceptance Criteria
 
-- [ ] A test reproduces the reset reliably before the fix and passes after it.
-- [ ] `cargo test --test auth` passes 50 runs in a row.
-- [ ] The discarded body is never logged or forwarded.
-- [ ] Standard gates pass: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
+- [x] A test reproduces the reset reliably before the fix and passes after it.
+- [x] `cargo test --test auth` passes 50 runs in a row.
+- [x] The discarded body is never logged or forwarded.
+- [x] Standard gates pass: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
 
 ## Examples
 
 ```sh
 for i in $(seq 1 15); do cargo test -q --test auth 2>&1 | grep '^test result'; done | sort | uniq -c
 ```
+
+## Implementation notes
+
+- **Cause confirmed.** hyper drains only the body bytes already received (one poll) and then closes. Body bytes arriving later, or still unread, make the kernel answer with a TCP reset, and the client loses the response already in its receive buffer. `tests/unread_body.rs` sends the head, waits 50 ms, sends the body, waits 50 ms, then reads. Before the fix: **20 of 20 lost** (`Connection reset by peer`). After: 20 of 20 got their 401.
+- **Decision: option 1**, recorded as D26 in `docs/architecture.md` § 5, and § 2 describes it. `src/drain.rs`: `drain_unread` is a layer inside `access_log` and around everything else. It wraps the body in `Tracked`, which marks it read on the first poll and passes `size_hint` through, so the 4 MiB early 413 still works. When nothing read the body, it reads and drops up to `DRAIN_LIMIT` (64 KiB) within `DRAIN_TIME` (1 s) before answering. A body whose `Content-Length` is over 64 KiB is not drained. Requests without a body (GET, preflights) are not wrapped.
+- The harness `send` is unchanged in behaviour. `TestValet::try_send(req, Some(delay))` adds the slow-client mode and returns I/O errors instead of panicking.
+- Tests: unit tests in `drain.rs` (a small body, stopping at the limit, skipping a declared-too-large body, the time limit with a paused clock; tokio `test-util` added as a dev feature). `tests/unread_body.rs`: a 1 KiB body, a body exactly at the limit, and the body never reaching upstream nor any trace log line for 401, 403, 404 and 421.
+- `cargo test --test auth`: 50 of 50 runs passed. The full `cargo test` passed 10 runs in a row.

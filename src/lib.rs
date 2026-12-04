@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod cors;
+pub mod drain;
 pub mod error;
 pub mod key;
 pub mod pipeline;
@@ -102,6 +103,9 @@ pub fn app(state: AppState) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .layer(from_fn_with_state(state.clone(), pipeline::front))
+        // A refused request's unread body is drained, so the refusal is not lost to a
+        // TCP reset (#15). Inside the access log, so its latency counts the drain.
+        .layer(from_fn(drain::drain_unread))
         .layer(from_fn(pipeline::access_log))
         .with_state(state)
 }
