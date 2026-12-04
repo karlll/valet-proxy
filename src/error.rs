@@ -111,6 +111,16 @@ impl ApiError {
             "the upstream API could not be reached".into(),
         )
     }
+
+    /// 504: the upstream sent no response headers within the time limit (D24).
+    pub fn upstream_timeout() -> Self {
+        Self::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "api_error",
+            "upstream_timeout",
+            "the upstream API did not respond in time".into(),
+        )
+    }
 }
 
 impl IntoResponse for ApiError {

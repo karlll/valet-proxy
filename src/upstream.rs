@@ -6,11 +6,17 @@
 //! scratch (`docs/architecture.md` § 3): nothing from the client is copied except
 //! `Content-Type`. The response is streamed back untouched; when the client goes away,
 //! the response body is dropped, which closes the upstream connection.
+//!
+//! Waiting on the upstream is bounded ([`Timeouts`], D24): connecting, the response
+//! headers, and each gap between body chunks. There is no limit on total length.
 
-use axum::body::Body;
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use axum::response::{IntoResponse, Response};
+use futures_util::{Stream, StreamExt};
 
 use crate::AppState;
 use crate::error::ApiError;
@@ -18,11 +24,36 @@ use crate::error::ApiError;
 /// Largest request body accepted (plan choice 4); configurable from M3.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// How long valet waits on the upstream (D24). Constants until M3 makes them
+/// configurable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// Connecting (TCP and TLS). Exceeded → 502 `upstream_unreachable`.
+    pub connect: Duration,
+    /// From sending the request to the response headers. Exceeded → 504
+    /// `upstream_timeout`.
+    pub headers: Duration,
+    /// Longest gap between two body chunks (keep-alive comments count as chunks).
+    /// Exceeded → the response is cut and the connection closed.
+    pub stream_idle: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            connect: Duration::from_secs(10),
+            headers: Duration::from_secs(600),
+            stream_idle: Duration::from_secs(120),
+        }
+    }
+}
+
 /// The HTTP client for upstream calls: rustls, no redirects (the upstream is fixed,
 /// F6), no proxy from `HTTP(S)_PROXY` (a request carrying the key must go nowhere
 /// else), no compression (the body is passed through as sent).
-pub fn client() -> reqwest::Client {
+pub fn client(timeouts: &Timeouts) -> reqwest::Client {
     reqwest::Client::builder()
+        .connect_timeout(timeouts.connect)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
@@ -117,7 +148,17 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         outgoing = outgoing.header(CONTENT_TYPE, content_type).body(body);
     }
 
-    let sent = outgoing.send().await;
+    // Dropping the timed-out future drops the upstream request.
+    let sent = match tokio::time::timeout(state.timeouts().headers, outgoing.send()).await {
+        Ok(sent) => sent,
+        Err(_) => {
+            tracing::warn!(
+                limit_s = state.timeouts().headers.as_secs_f64(),
+                "upstream sent no response headers in time"
+            );
+            return ApiError::upstream_timeout().into_response();
+        }
+    };
     let upstream = match sent {
         Ok(r) => r,
         Err(e) => {
@@ -131,8 +172,41 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
     if let Some(ct) = upstream.headers().get(CONTENT_TYPE) {
         resp = resp.header(CONTENT_TYPE, ct);
     }
-    resp.body(Body::from_stream(upstream.bytes_stream()))
+    let body = idle_limited(upstream.bytes_stream(), state.timeouts().stream_idle);
+    resp.body(Body::from_stream(body))
         .expect("status and content-type come from a valid response")
+}
+
+/// `stream`, but each item must arrive within `idle` of the previous one. Otherwise it
+/// yields a `TimedOut` error and ends: hyper then aborts the connection, so the client
+/// sees a truncated response (plan choice 3), and the upstream stream is dropped.
+fn idle_limited<S, E>(
+    stream: S,
+    idle: Duration,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>>
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    futures_util::stream::unfold(Some(stream), move |state| async move {
+        let mut stream = state?;
+        match tokio::time::timeout(idle, stream.next()).await {
+            Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(stream))),
+            Ok(Some(Err(e))) => Some((Err(std::io::Error::other(e)), None)),
+            Ok(None) => None,
+            Err(_) => {
+                tracing::warn!(limit_s = idle.as_secs_f64(), "upstream stream idle; cut");
+                drop(stream);
+                Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "upstream stream idle",
+                    )),
+                    None,
+                ))
+            }
+        }
+    })
 }
 
 fn is_length_limit(e: &axum::Error) -> bool {
@@ -144,4 +218,17 @@ fn is_length_limit(e: &axum::Error) -> bool {
         source = err.source();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_timeouts_are_d24() {
+        let t = Timeouts::default();
+        assert_eq!(t.connect, Duration::from_secs(10));
+        assert_eq!(t.headers, Duration::from_secs(600));
+        assert_eq!(t.stream_idle, Duration::from_secs(120));
+    }
 }

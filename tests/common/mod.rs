@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use valet_proxy::config::{self, Config};
+use valet_proxy::upstream::Timeouts;
 use valet_proxy::{AppState, key};
 
 /// The upstream key used in every test. Distinctive, so leak checks can search for it.
@@ -89,11 +90,16 @@ impl Drop for TestValet {
 }
 
 pub async fn spawn_valet(builder: &ConfigBuilder) -> TestValet {
+    spawn_valet_timeouts(builder, Timeouts::default()).await
+}
+
+/// A valet with the given upstream timeouts instead of D24's.
+pub async fn spawn_valet_timeouts(builder: &ConfigBuilder, timeouts: Timeouts) -> TestValet {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = builder.build(addr);
     let key = key::load_with_env(&config.upstream, |_| Ok(TEST_KEY.to_owned())).unwrap();
-    let app = valet_proxy::app(AppState::new(config, key));
+    let app = valet_proxy::app(AppState::new(config, key).with_timeouts(timeouts));
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -317,6 +323,10 @@ pub enum Reply {
     Json(u16, String),
     /// `n` SSE chunks, `interval` apart, then `data: [DONE]`.
     Sse { n: usize, interval: Duration },
+    /// Response headers only after `0`, then a 200 with `{}`.
+    Delay(Duration),
+    /// `n` SSE chunks at once, then silence for `stall`, then `data: [DONE]`.
+    SseStall { n: usize, stall: Duration },
 }
 
 /// One request as the fake upstream received it.
@@ -432,7 +442,20 @@ pub async fn spawn_upstream(reply: Reply) -> FakeUpstream {
                     .header("set-cookie", "upstream=1")
                     .body(Body::from(json))
                     .unwrap(),
-                Reply::Sse { n, interval } => {
+                Reply::Delay(d) => {
+                    tokio::time::sleep(d).await;
+                    Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap()
+                }
+                Reply::Sse { .. } | Reply::SseStall { .. } => {
+                    let (n, interval, stall) = match reply {
+                        Reply::Sse { n, interval } => (n, interval, Duration::ZERO),
+                        Reply::SseStall { n, stall } => (n, Duration::ZERO, stall),
+                        _ => unreachable!(),
+                    };
                     let guard = StreamGuard {
                         state: state.clone(),
                         finished: false,
@@ -445,6 +468,9 @@ pub async fn spawn_upstream(reply: Reply) -> FakeUpstream {
                             }
                             if i > 0 {
                                 tokio::time::sleep(interval).await;
+                            }
+                            if i == n {
+                                tokio::time::sleep(stall).await;
                             }
                             let chunk = if i == n {
                                 guard.finished = true;

@@ -30,8 +30,9 @@ In the code: steps 1–3 are `pipeline::front` (`src/pipeline.rs`), one function
 order is visible in one place; step 4 is the router built from `ROUTES` (`src/lib.rs`);
 step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; steps 7 and
 9 are `upstream::forward` (`src/upstream.rs`), shared by every route through an
-`Endpoint` (upstream path, whether a body is read). Steps 6 and 8, the allowlist part
-of 7, and the 504 are *(planned)*.
+`Endpoint` (upstream path, whether a body is read). Step 9's time limits are
+`upstream::Timeouts` (D24), held in `AppState`. Steps 6 and 8 and the allowlist part of 7
+are *(planned)*.
 
 | # | Check | Refusal | Notes |
 |---|---|---|---|
@@ -43,7 +44,7 @@ of 7, and the 504 are *(planned)*.
 | 6 | Client's origin rule (F15) | 403 | Browser token only with its origin; local token only without one |
 | 7 | Body read in full up to the size cap (4 MiB), then checked (D4) | 413 / 400 | Must be a JSON object; *(planned)* allowlist and extras rules (D1) |
 | 8 | Rate limit (D9) | 429 + `retry-after` | Per client, in memory |
-| 9 | Forward upstream | 502 on proxy-side failure; *(planned)* 504 on timeout | Response streamed back untouched (D2); client disconnect drops the upstream call (F7) |
+| 9 | Forward upstream | 502 on proxy-side failure or no connection within 10 s; 504 if no response headers within 600 s | Response streamed back untouched (D2); client disconnect drops the upstream call (F7); more than 120 s without a body chunk cuts the response, logged at `warn` (D24) |
 
 Every response to an allowed origin, errors included, carries
 `Access-Control-Allow-Origin: <origin>`, `Vary: Origin` and `Access-Control-Expose-Headers`.

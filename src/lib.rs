@@ -20,6 +20,7 @@ use axum::routing::{get, post};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::key::UpstreamKey;
+use crate::upstream::Timeouts;
 
 /// Shared, read-only state for every request.
 #[derive(Clone)]
@@ -28,17 +29,35 @@ pub struct AppState(Arc<Inner>);
 struct Inner {
     config: Config,
     key: UpstreamKey,
+    timeouts: Timeouts,
     http: reqwest::Client,
 }
 
 impl AppState {
-    /// `config` must have passed [`Config::validate`].
+    /// `config` must have passed [`Config::validate`]. Timeouts are D24's defaults.
     pub fn new(config: Config, key: UpstreamKey) -> Self {
+        Self::build(config, key, Timeouts::default())
+    }
+
+    fn build(config: Config, key: UpstreamKey, timeouts: Timeouts) -> Self {
         AppState(Arc::new(Inner {
+            http: upstream::client(&timeouts),
             config,
             key,
-            http: upstream::client(),
+            timeouts,
         }))
+    }
+
+    /// The same state with other timeouts (tests use short ones). Call it before the
+    /// state is shared.
+    pub fn with_timeouts(self, timeouts: Timeouts) -> Self {
+        let inner = Arc::try_unwrap(self.0)
+            .unwrap_or_else(|_| panic!("with_timeouts on a state that is already shared"));
+        Self::build(inner.config, inner.key, timeouts)
+    }
+
+    pub fn timeouts(&self) -> &Timeouts {
+        &self.0.timeouts
     }
 
     pub fn config(&self) -> &Config {
