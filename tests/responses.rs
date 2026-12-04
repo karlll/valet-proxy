@@ -88,7 +88,7 @@ async fn upstream_400_passes_through_with_cors_headers() {
                 RESPONSES,
                 r#"{"input":"hi","previous_response_id":"resp_0"}"#,
             )
-            .bearer(TOKEN)
+            .bearer(BROWSER_TOKEN)
             .origin(WAOS),
         )
         .await;

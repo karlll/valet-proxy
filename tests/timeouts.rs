@@ -33,7 +33,7 @@ async fn slow_headers_are_504_in_openai_format() {
     let v = valet_for(&up, short(200, 10_000)).await;
     let start = Instant::now();
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(TOKEN).origin(WAOS))
+        .send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(WAOS))
         .await;
     let took = start.elapsed();
     assert_eq!(r.status, 504, "{}", r.text());

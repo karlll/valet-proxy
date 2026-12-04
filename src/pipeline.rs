@@ -110,26 +110,46 @@ pub async fn access_log(req: Request, next: Next) -> Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientName(pub String);
 
-/// Pipeline step 5 (F4, S2): `Authorization: Bearer <token>` must hash to one of the
-/// configured clients' `token_sha256`. Runs only for matched routes, after `front`.
+/// Pipeline steps 5 and 6. Step 5 (F4, S2): `Authorization: Bearer <token>` must hash
+/// to one of the configured clients' `token_sha256`. Step 6 (F15, D34): the client's
+/// origin rule: a client without `origins` is a local program and is refused with any
+/// `Origin`; a browser client must send one of its own origins. Runs only for matched
+/// routes, after `front`, which has already required any `Origin` to be in
+/// `[cors].origins` and adds CORS headers to the refusal (plan choice 3).
 pub async fn auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
-    let Some(name) = authenticate(req.headers().get(AUTHORIZATION), state.config()) else {
+    let config = state.config();
+    let Some(found) = authenticate(req.headers().get(AUTHORIZATION), config) else {
         return ApiError::invalid_api_key().into_response();
     };
-    let client = ClientName(name.to_owned());
+    let origin = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
+    let origin_ok = match origin {
+        None => found.origins.is_empty(),
+        Some(o) => found.origins.iter().any(|a| a == o),
+    };
+    if !origin_ok {
+        tracing::info!(
+            client = found.name.as_str(),
+            origin = origin.unwrap_or("-"),
+            "refused: origin not allowed for client",
+        );
+        let mut resp = ApiError::client_origin_not_allowed().into_response();
+        resp.extensions_mut().insert(ClientName(found.name.clone()));
+        return resp;
+    }
+    let client = ClientName(found.name.clone());
     req.extensions_mut().insert(client.clone());
     let mut resp = next.run(req).await;
     resp.extensions_mut().insert(client);
     resp
 }
 
-/// The matching client's name, or `None`. The token is hashed first, so comparison
+/// The matching client, or `None`. The token is hashed first, so comparison
 /// time does not depend on how much of a guessed token is right; the hash is compared
 /// against every client in constant time, without stopping at a match.
 fn authenticate<'c>(
     header: Option<&HeaderValue>,
     config: &'c crate::config::Config,
-) -> Option<&'c str> {
+) -> Option<&'c crate::config::Client> {
     let value = header?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -143,7 +163,7 @@ fn authenticate<'c>(
     let mut found = None;
     for client in &config.client {
         if bool::from(hex.as_bytes().ct_eq(client.token_sha256.as_bytes())) {
-            found = Some(client.name.as_str());
+            found = Some(client);
         }
     }
     found

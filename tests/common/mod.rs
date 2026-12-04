@@ -18,6 +18,13 @@ pub const TEST_KEY: &str = "sk-or-v1-VALETTESTKEY-0123456789abcdef";
 pub const TOKEN: &str = "test";
 pub const TOKEN_SHA256: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
+/// The browser test client (F15): token, SHA-256, and origins `WAOS` and `DEV`. Tests
+/// that send an `Origin` with a valid token use this one; `TOKEN`'s client lists no
+/// origins, so it is a local program.
+pub const BROWSER_TOKEN: &str = "browser";
+pub const BROWSER_TOKEN_SHA256: &str =
+    "d4c3e8a11256ab82a4fc72560eb4a2b0e87bad820c290dd9b03616de240aa6db";
+
 pub const WAOS: &str = "https://waos.computer";
 pub const DEV: &str = "http://localhost:5173";
 
@@ -32,6 +39,9 @@ pub struct ConfigBuilder {
     /// The test client's lines after its name and hash: `models` (required) and any
     /// of `origins`, `extras`, `requests_per_minute`.
     pub client: String,
+    /// The browser client's lines after its name and hash; `origins` and `models` by
+    /// default.
+    pub browser_client: String,
     /// Extra raw TOML appended at the end (e.g. more `[[client]]` tables).
     pub extra: String,
 }
@@ -45,6 +55,7 @@ impl Default for ConfigBuilder {
             base_url: "http://127.0.0.1:9/api/v1".into(),
             upstream_extra: String::new(),
             client: "models = [\"*\"]".into(),
+            browser_client: format!("origins = [{WAOS:?}, {DEV:?}]\nmodels = [\"*\"]"),
             extra: String::new(),
         }
     }
@@ -76,10 +87,16 @@ origins = [{origins}]
 name = "test"
 token_sha256 = "{TOKEN_SHA256}"
 {client}
+
+[[client]]
+name = "browser"
+token_sha256 = "{BROWSER_TOKEN_SHA256}"
+{browser_client}
 {extra}"#,
             base_url = self.base_url,
             upstream_extra = self.upstream_extra,
             client = self.client,
+            browser_client = self.browser_client,
             extra = self.extra,
         );
         let mut c = config::parse(&text).expect("test config parses");

@@ -200,6 +200,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 | Network error, `refused: Origin not allowed` in valet's log | The page's origin isn't in `[cors].origins`, exactly as written (scheme, host, port, no trailing slash) |
 | 421 `misdirected_host` | The client used another name for valet, such as `localhost`; the message names the address to use |
 | 401 `invalid_api_key` | Wrong or missing token, or its hash isn't in the config |
+| 403 `origin_not_allowed`, `refused: origin not allowed for client` in valet's log | The token is valid but not from here: a browser page's origin isn't in that client's `origins`, or a local program used a browser client's token (or the reverse). The log names the client and origin |
 | 502 `upstream_unreachable` | valet can't reach OpenRouter, or couldn't connect within 10 s |
 | 504 `upstream_timeout` | OpenRouter sent no response within 600 s |
 | A stream stops mid-response, `upstream stream idle; cut` in valet's log | OpenRouter sent nothing for 120 s, so valet closed the connection |

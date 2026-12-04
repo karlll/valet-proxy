@@ -31,7 +31,7 @@ fn preflight(origin: &str, headers: &str) -> Req {
 async fn stream(v: &TestValet, abort_after: Option<usize>) -> Vec<u8> {
     let resp = reqwest::Client::new()
         .post(format!("http://{}{CHAT}", v.addr))
-        .bearer_auth(TOKEN)
+        .bearer_auth(BROWSER_TOKEN)
         .header("Origin", WAOS)
         .body(r#"{"stream":true}"#)
         .send()
@@ -85,24 +85,31 @@ async fn the_key_leaks_nowhere() {
         ("401 no token", Req::post(CHAT, "{}")),
         (
             "404 path",
-            Req::post("/v1/other", "{}").origin(WAOS).bearer(TOKEN),
+            Req::post("/v1/other", "{}")
+                .origin(WAOS)
+                .bearer(BROWSER_TOKEN),
         ),
         ("404 method", Req::get(CHAT).bearer(TOKEN)),
         (
             "400 not JSON",
-            Req::post(CHAT, "nope").origin(WAOS).bearer(TOKEN),
+            Req::post(CHAT, "nope").origin(WAOS).bearer(BROWSER_TOKEN),
         ),
         ("413 too large", Req::post(CHAT, &big).bearer(TOKEN)),
-        ("200 JSON", Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN)),
+        (
+            "200 JSON",
+            Req::post(CHAT, "{}").origin(WAOS).bearer(BROWSER_TOKEN),
+        ),
         (
             "200 responses",
-            Req::post("/v1/responses", "{}").origin(WAOS).bearer(TOKEN),
+            Req::post("/v1/responses", "{}")
+                .origin(WAOS)
+                .bearer(BROWSER_TOKEN),
         ),
         (
             "200 models",
             Req::get("/v1/models?category=programming")
                 .origin(WAOS)
-                .bearer(TOKEN),
+                .bearer(BROWSER_TOKEN),
         ),
         ("401 models", Req::get("/v1/models").origin(WAOS)),
     ];
@@ -119,7 +126,7 @@ async fn the_key_leaks_nowhere() {
     let v429 = spawn_valet_with(&up_429).await;
     seen.push((
         "429 upstream",
-        v429.send(Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN))
+        v429.send(Req::post(CHAT, "{}").origin(WAOS).bearer(BROWSER_TOKEN))
             .await
             .raw,
     ));
@@ -128,7 +135,7 @@ async fn the_key_leaks_nowhere() {
     let v502 = spawn_valet(&ConfigBuilder::default()).await;
     seen.push((
         "502 unreachable",
-        v502.send(Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN))
+        v502.send(Req::post(CHAT, "{}").origin(WAOS).bearer(BROWSER_TOKEN))
             .await
             .raw,
     ));
@@ -150,7 +157,7 @@ async fn the_key_leaks_nowhere() {
     .await;
     seen.push((
         "504 timeout",
-        v504.send(Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN))
+        v504.send(Req::post(CHAT, "{}").origin(WAOS).bearer(BROWSER_TOKEN))
             .await
             .raw,
     ));

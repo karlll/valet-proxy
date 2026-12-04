@@ -52,7 +52,7 @@ async fn client_headers_are_not_forwarded() {
     let r = v
         .send(
             Req::post(CHAT, "{}")
-                .bearer(TOKEN)
+                .bearer(BROWSER_TOKEN)
                 .origin(WAOS)
                 .header("Cookie", "session=1")
                 .header("Referer", "https://waos.computer/app")
@@ -181,7 +181,7 @@ async fn upstream_errors_pass_through_with_cors_headers() {
     let up = spawn_upstream(Reply::Json(429, body.into())).await;
     let v = spawn_valet_with(&up).await;
     let r = v
-        .send(Req::post(CHAT, "{}").bearer(TOKEN).origin(WAOS))
+        .send(Req::post(CHAT, "{}").bearer(BROWSER_TOKEN).origin(WAOS))
         .await;
     assert_eq!(r.status, 429);
     assert_eq!(r.text(), body);

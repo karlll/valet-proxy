@@ -111,7 +111,9 @@ async fn upstream_errors_pass_through_with_cors_headers() {
     let body = r#"{"error":{"message":"Bad gateway","code":502}}"#;
     let up = spawn_upstream(Reply::Json(502, body.into())).await;
     let v = spawn_valet_with(&up).await;
-    let r = v.send(Req::get(MODELS).bearer(TOKEN).origin(WAOS)).await;
+    let r = v
+        .send(Req::get(MODELS).bearer(BROWSER_TOKEN).origin(WAOS))
+        .await;
     assert_eq!(r.status, 502);
     assert_eq!(r.text(), body);
     assert_eq!(r.header("access-control-allow-origin"), Some(WAOS));

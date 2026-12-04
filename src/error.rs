@@ -49,6 +49,18 @@ impl ApiError {
         )
     }
 
+    /// 403: the token is valid, but not with this request's `Origin`, or lack of one
+    /// (F15): a browser client's token from another origin or from a local program, or
+    /// a local program's token from a browser.
+    pub fn client_origin_not_allowed() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "permission_error",
+            "origin_not_allowed",
+            "this proxy token is not allowed from this origin".into(),
+        )
+    }
+
     /// 401: missing, malformed or unknown proxy token (F4).
     pub fn invalid_api_key() -> Self {
         Self::new(
