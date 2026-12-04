@@ -54,7 +54,7 @@ never parsed, forwarded or logged. It changes no check and no status.
 | 6 | Client's origin rule (F15) | 403 `origin_not_allowed`, with CORS headers, logged at `info` | Browser token only with one of its origins; local token (`origins = []`) only without one |
 | 7 | Body read in full up to the size cap (4 MiB), then checked (D4); chat and Responses then against the client's policy | 413 / 400; 403 `model_not_allowed` or `extra_not_allowed`, 400 `invalid_request` for a wrong shape; policy refusals logged at `info` (client, code, refused name) | Must be a JSON object. `model` required (D34); it and every `models` entry match the client's patterns (D27); suffixes, `plugins`, `web_search_options` and non-`function` tool types need `extras` (D28, D29); other fields pass (D33) |
 | 8 | Rate limit (D9) | 429 + `retry-after` | Per client, in memory |
-| 9 | Forward upstream | 502 on proxy-side failure or no connection within 10 s; 504 if no response headers within 600 s | Response streamed back untouched (D2); client disconnect drops the upstream call (F7); more than 120 s without a body chunk cuts the response, logged at `warn` (D24) |
+| 9 | Forward upstream | 502 on proxy-side failure or no connection within 10 s; 504 if no response headers within 600 s; for `/v1/models`, 502 `upstream_invalid_response` if a 200 is not a JSON object with a `data` array or is over 16 MiB (logged at `warn`, without the body) | Response streamed back untouched (D2), except a 200 from `/v1/models`: read whole and its `data` reduced to the entries whose `id` the client may call, other fields kept in order (D32); client disconnect drops the upstream call (F7); more than 120 s without a body chunk cuts the response, logged at `warn` (D24) |
 
 Every response to an allowed origin, errors included, carries
 `Access-Control-Allow-Origin: <origin>`, `Vary: Origin` and `Access-Control-Expose-Headers`.
@@ -102,8 +102,8 @@ plus `[upstream] referer` and `title` (M1), and any unknown key is an error. The
 - `requests_per_minute` is 1 to 100 000, default 60 (D30). `[log] format` is `text`
   (default) or `json` (D31).
 - Origins, models and extras are in effect (F15, step 6; D1, step 7). The other M2 keys
-  are checked here but take effect only as their tasks land: the `/v1/models` filter
-  (T4), rate (T5), log format (T6).
+  are checked here but take effect only as their tasks land: rate (T5), log format
+  (T6). `models` and `extras` also filter `/v1/models` (D32).
 
 ## 4a. The key
 

@@ -171,6 +171,17 @@ impl ApiError {
         )
     }
 
+    /// 502: the upstream's `/v1/models` answer could not be filtered: not a JSON object
+    /// with a `data` array, unreadable, or over 16 MiB (D32).
+    pub fn upstream_invalid_response() -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "api_error",
+            "upstream_invalid_response",
+            "the upstream API sent a model list valet could not read".into(),
+        )
+    }
+
     /// 504: the upstream sent no response headers within the time limit (D24).
     pub fn upstream_timeout() -> Self {
         Self::new(

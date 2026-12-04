@@ -565,6 +565,25 @@ pub async fn spawn_upstream(reply: Reply) -> FakeUpstream {
     FakeUpstream { addr, state, task }
 }
 
+/// A `/v1/models` answer as OpenRouter shapes it, listing `ids`. Each entry carries
+/// extra fields (`name`, `pricing`, `context_length`), and the list a top-level field
+/// besides `data`, so tests can check the filter leaves them alone. Use it with
+/// `Reply::Json(200, …)`; for raw bytes, give `Reply::Json` any text.
+pub fn models_list(ids: &[&str]) -> String {
+    let data: Vec<serde_json::Value> = ids
+        .iter()
+        .map(|id| {
+            serde_json::json!({
+                "id": id,
+                "name": format!("Model {id}"),
+                "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+                "context_length": 200000,
+            })
+        })
+        .collect();
+    serde_json::json!({"data": data, "next": null}).to_string()
+}
+
 /// A valet whose upstream is `up`.
 pub async fn spawn_valet_with(up: &FakeUpstream) -> TestValet {
     spawn_valet(&ConfigBuilder {

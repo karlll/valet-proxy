@@ -11,10 +11,10 @@ It serves programs on the same machine and agents in a browser tab, such as
 [waos](https://waos.computer). It answers CORS for the browser origins you list.
 
 > **Status: M1.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
-> not, and `GET /v1/models` (OpenRouter's full list), with the Host, Origin, CORS and
+> not, and `GET /v1/models`, with the Host, Origin, CORS and
 > token checks, upstream time limits, and `valet token new`. From M2 so far: per-client
-> origins, and model allowlists and paid extras on chat and Responses. Not yet: a
-> filtered `/v1/models`, rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+> origins, model allowlists and paid extras on chat and Responses, and `/v1/models`
+> filtered per client. Not yet: rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quick start
 
@@ -141,7 +141,7 @@ fetch -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/j
 |---|---|
 | `POST /v1/chat/completions` | Streamed (`"stream": true`) or not |
 | `POST /v1/responses` | OpenAI's Responses API, streamed or not. OpenRouter's is **stateless**: send the whole conversation in `input` each time. `previous_response_id` and `store: true` get a 400 from OpenRouter, passed on as is |
-| `GET /v1/models` | OpenRouter's full model list; a query string such as `?category=programming` is passed on |
+| `GET /v1/models` | OpenRouter's model list, reduced to the models this token may call (its `models`, and suffixes its `extras` allow); a query string such as `?category=programming` is passed on |
 
 ```sh
 curl -N http://127.0.0.1:8080/v1/responses \
@@ -151,7 +151,8 @@ curl -N http://127.0.0.1:8080/v1/responses \
 curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $TOKEN"
 ```
 
-Every endpoint needs the token. Request and response bodies pass through unchanged.
+Every endpoint needs the token. Request and response bodies pass through unchanged,
+except the `/v1/models` list, which valet filters.
 
 ### OpenAI SDKs
 
@@ -215,6 +216,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 | 400 `invalid_request` | `model`, `models`, `plugins` or `tools` has the wrong JSON shape |
 | 403 `origin_not_allowed`, `refused: origin not allowed for client` in valet's log | The token is valid but not from here: a browser page's origin isn't in that client's `origins`, or a local program used a browser client's token (or the reverse). The log names the client and origin |
 | 502 `upstream_unreachable` | valet can't reach OpenRouter, or couldn't connect within 10 s |
+| 502 `upstream_invalid_response`, `upstream model list not usable` in valet's log | OpenRouter's `/v1/models` answer was not a JSON list valet could filter, or was over 16 MiB |
 | 504 `upstream_timeout` | OpenRouter sent no response within 600 s |
 | A stream stops mid-response, `upstream stream idle; cut` in valet's log | OpenRouter sent nothing for 120 s, so valet closed the connection |
 

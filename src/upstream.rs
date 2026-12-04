@@ -9,6 +9,10 @@
 //!
 //! Waiting on the upstream is bounded ([`Timeouts`], D24): connecting, the response
 //! headers, and each gap between body chunks. There is no limit on total length.
+//!
+//! The one exception to an untouched response is `GET /v1/models` (D32): a 200 is read
+//! whole (up to [`MAX_MODELS_BYTES`]) and its `data` reduced to the models the client
+//! may call ([`filter_models`]).
 
 use std::time::Duration;
 
@@ -26,6 +30,9 @@ use crate::pipeline::ClientName;
 
 /// Largest request body accepted (plan choice 4); configurable from M3.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Largest `/v1/models` answer valet reads to filter it (D32).
+pub const MAX_MODELS_BYTES: usize = 16 * 1024 * 1024;
 
 /// How long valet waits on the upstream (D24). Constants until M3 makes them
 /// configurable.
@@ -74,6 +81,8 @@ pub struct Endpoint {
     pub reads_body: bool,
     /// Whether the parsed body goes through the client's [`crate::policy::Policy::check_body`].
     pub checks_policy: bool,
+    /// Whether a 200 answer is a model list, filtered by the client's allowlist (D32).
+    pub filters_models: bool,
 }
 
 /// `POST /v1/chat/completions`.
@@ -81,6 +90,7 @@ pub const CHAT: Endpoint = Endpoint {
     upstream_path: "chat/completions",
     reads_body: true,
     checks_policy: true,
+    filters_models: false,
 };
 
 /// `POST /v1/responses`. OpenRouter's Responses API is stateless; its refusal of
@@ -89,13 +99,15 @@ pub const RESPONSES: Endpoint = Endpoint {
     upstream_path: "responses",
     reads_body: true,
     checks_policy: true,
+    filters_models: false,
 };
 
-/// `GET /v1/models`: OpenRouter's model list, unfiltered (D22).
+/// `GET /v1/models`: OpenRouter's model list, filtered per client (D32).
 pub const MODELS: Endpoint = Endpoint {
     upstream_path: "models",
     reads_body: false,
     checks_policy: false,
+    filters_models: true,
 };
 
 /// The model a forwarded request asked for, set on the response after the body check
@@ -114,7 +126,7 @@ pub async fn responses(State(state): State<AppState>, req: Request) -> Response 
     forward(&state, &RESPONSES, req).await
 }
 
-/// `GET /v1/models`: forwarded with the client's query string.
+/// `GET /v1/models`: forwarded with the client's query string; a 200 is filtered.
 pub async fn models(State(state): State<AppState>, req: Request) -> Response {
     forward(&state, &MODELS, req).await
 }
@@ -138,6 +150,13 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         url.push_str(query);
     }
     let client = req.extensions().get::<ClientName>().cloned();
+    // `auth` ran before every handler, so the client is a configured one.
+    let Some((client_name, policy)) = client
+        .as_ref()
+        .and_then(|c| Some((c.0.as_str(), state.policy(&c.0)?)))
+    else {
+        return ApiError::invalid_api_key().into_response();
+    };
     let mut requested_model = None;
     let mut outgoing = state
         .http()
@@ -175,17 +194,10 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         };
         if endpoint.checks_policy {
             // Plan choice 2: the parsed copy is checked; the bytes go upstream as sent.
-            // `auth` ran before every handler, so the client is a configured one.
-            let Some((name, policy)) = client
-                .as_ref()
-                .and_then(|c| Some((c.0.as_str(), state.policy(&c.0)?)))
-            else {
-                return ApiError::invalid_api_key().into_response();
-            };
             if let Err(refusal) = policy.check_body(&parsed) {
                 let error = ApiError::from(&refusal);
                 tracing::info!(
-                    client = name,
+                    client = client_name,
                     code = error.code,
                     refused = ?refusal.name(),
                     "refused: request not allowed for client",
@@ -220,6 +232,22 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         }
     };
 
+    if endpoint.filters_models && upstream.status() == reqwest::StatusCode::OK {
+        let body = idle_limited(upstream.bytes_stream(), state.timeouts().stream_idle);
+        let filtered = match read_capped(body, MAX_MODELS_BYTES).await {
+            Ok(bytes) => filter_models(&bytes, |id| policy.model_allowed(id).is_ok()),
+            Err(e) => Err(e),
+        };
+        return match filtered {
+            Ok(json) => ([(CONTENT_TYPE, "application/json")], json).into_response(),
+            Err(reason) => {
+                // Never the body: it is the upstream's, and may be anything.
+                tracing::warn!(reason, "upstream model list not usable");
+                ApiError::upstream_invalid_response().into_response()
+            }
+        };
+    }
+
     let mut resp = Response::builder().status(upstream.status());
     if let Some(ct) = upstream.headers().get(CONTENT_TYPE) {
         resp = resp.header(CONTENT_TYPE, ct);
@@ -232,6 +260,42 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         resp.extensions_mut().insert(model);
     }
     resp
+}
+
+/// Read `stream` whole, failing once it passes `cap` bytes.
+async fn read_capped<S>(stream: S, cap: usize) -> Result<Vec<u8>, &'static str>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>>,
+{
+    let mut stream = std::pin::pin!(stream);
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "body unreadable or idle too long")?;
+        if out.len() + chunk.len() > cap {
+            return Err("body over the size limit");
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The model list in `body` (`{"data": [{"id": …}, …], …}`), with only the entries of
+/// `data` whose `id` passes `allowed` (D32). Every other field, at the top and in each
+/// kept entry, stays as it was, in its order. An entry without a string `id` is
+/// dropped. Not an object with a `data` array → `Err` with the reason, for the log.
+pub fn filter_models(body: &[u8], allowed: impl Fn(&str) -> bool) -> Result<Vec<u8>, &'static str> {
+    let mut list: Map<String, Value> =
+        serde_json::from_slice(body).map_err(|_| "not a JSON object")?;
+    let Some(Value::Array(data)) = list.get_mut("data") else {
+        return Err("no data array");
+    };
+    data.retain(|entry| {
+        entry
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(&allowed)
+    });
+    Ok(serde_json::to_vec(&list).expect("a JSON value serializes"))
 }
 
 /// `stream`, but each item must arrive within `idle` of the previous one. Otherwise it
@@ -280,6 +344,23 @@ fn is_length_limit(e: &axum::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_models_keeps_allowed_entries_and_other_fields_in_order() {
+        let body = br#"{"z":1,"data":[{"id":"a/x","name":"X","b":2,"a":1},{"id":"b/y"},{"name":"no id"},{"id":7}],"a":[true]}"#;
+        let out = filter_models(body, |id| id.starts_with("a/")).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            r#"{"z":1,"data":[{"id":"a/x","name":"X","b":2,"a":1}],"a":[true]}"#
+        );
+    }
+
+    #[test]
+    fn filter_models_refuses_other_shapes() {
+        for body in [&b"not json"[..], b"[]", b"{}", br#"{"data":{}}"#, b""] {
+            assert!(filter_models(body, |_| true).is_err(), "{body:?}");
+        }
+    }
 
     #[test]
     fn default_timeouts_are_d24() {
