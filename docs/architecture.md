@@ -1,6 +1,6 @@
 # valet-proxy: architecture and decisions
 
-*Covers: M0. Last updated: 2026-12-03.*
+*Covers: M1. Last updated: 2026-12-04.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -70,8 +70,8 @@ compression, so the response bytes pass through as sent.
 
 ## 4. Configuration
 
-Schema as in the PRD; M0 accepts the subset in `docs/plans/m0.md` ("Configuration"),
-and any unknown key is an error. These rules are enforced at load time
+Schema as in the PRD; valet accepts the subset in `docs/plans/m0.md` ("Configuration")
+plus `[upstream] referer` and `title` (M1), and any unknown key is an error. These rules are enforced at load time
 (`src/config.rs`; startup fails otherwise, naming the file and the key):
 
 - Exactly one of `key_env` or `key_file` (D13). A `key_file` must not be readable by
@@ -91,7 +91,8 @@ and any unknown key is an error. These rules are enforced at load time
 compile time), zeroed on drop. Buffers that held the key while loading are zeroized; the
 only way out is `bearer()`, a header value marked sensitive. Copies outside valet's
 control remain: the process environment (`key_env`) and the bytes handed to `reqwest`.
-`tests/no_key_leak.rs` checks every M0 response and every `trace`-level log line for it.
+`tests/no_key_leak.rs` checks a response from every refusal and every endpoint (502, 504
+and an idle cut included) and every `trace`-level log line for it.
 
 ## 5. Decisions
 

@@ -10,12 +10,10 @@ job and can be taken back.
 It serves programs on the same machine and agents in a browser tab, such as
 [waos](https://waos.computer). It answers CORS for the browser origins you list.
 
-> **Status: M1 in progress.** `POST /v1/chat/completions` and `POST /v1/responses`,
-> streamed and not, and `GET /v1/models` (OpenRouter's full list), with the Host,
-> Origin, CORS and token checks, upstream time limits, and `valet token new`.
-> OpenRouter's Responses API is stateless: resend the conversation each time
-> (`previous_response_id` and `store: true` get a 400). Not yet: model allowlists, rate
-> limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+> **Status: M1.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
+> not, and `GET /v1/models` (OpenRouter's full list), with the Host, Origin, CORS and
+> token checks, upstream time limits, and `valet token new`. Not yet: model allowlists,
+> rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quick start
 
@@ -121,8 +119,54 @@ fetch -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/j
   http://127.0.0.1:8080/v1/chat/completions
 ```
 
-OpenAI SDKs work the same way: set the base URL to `http://127.0.0.1:8080/v1` and the API
-key to the proxy token.
+### The endpoints
+
+| Endpoint | Notes |
+|---|---|
+| `POST /v1/chat/completions` | Streamed (`"stream": true`) or not |
+| `POST /v1/responses` | OpenAI's Responses API, streamed or not. OpenRouter's is **stateless**: send the whole conversation in `input` each time. `previous_response_id` and `store: true` get a 400 from OpenRouter, passed on as is |
+| `GET /v1/models` | OpenRouter's full model list; a query string such as `?category=programming` is passed on |
+
+```sh
+curl -N http://127.0.0.1:8080/v1/responses \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"model":"<model id>","stream":true,"input":"Hello"}'
+
+curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $TOKEN"
+```
+
+Every endpoint needs the token. Request and response bodies pass through unchanged.
+
+### OpenAI SDKs
+
+Set the base URL to `http://127.0.0.1:8080/v1` and the API key to the proxy token:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="valet_…")
+```
+
+`scripts/sdk_check.py` runs five calls with the OpenAI Python SDK (chat and Responses,
+each streamed and not, and the model list) and prints `ok` for each that works. It needs
+the `openai` package, so use a throwaway venv:
+
+```sh
+python3 -m venv /tmp/valet-sdk-venv && /tmp/valet-sdk-venv/bin/pip install openai
+/tmp/valet-sdk-venv/bin/python scripts/sdk_check.py      # self-contained: builds valet, fake upstream, no network
+/tmp/valet-sdk-venv/bin/python scripts/sdk_check.py \
+    --base-url http://127.0.0.1:8080/v1 --token "$TOKEN" --model <model id>   # your running valet, real OpenRouter
+```
+
+The second form makes real calls and spends a little credit.
+
+### Time limits
+
+valet waits at most 10 s to connect to OpenRouter (then 502), and 600 s for the response
+to start (then 504 `upstream_timeout`, in OpenAI's error format). Once a response is
+flowing, a silence of 120 s ends it: valet closes the connection, so the client sees a
+stream that stops without its final event (or a body cut short), and valet logs
+`upstream stream idle; cut`. OpenRouter's keep-alive comments count as activity, so a
+slow model that is still thinking is not cut. The limits are fixed for now.
 
 ## Browsers and Chrome's "Loopback network" permission
 

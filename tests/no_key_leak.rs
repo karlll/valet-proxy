@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::StreamExt;
+use valet_proxy::upstream::Timeouts;
 
 const CHAT: &str = "/v1/chat/completions";
 
@@ -44,8 +45,9 @@ async fn stream(v: &TestValet, abort_after: Option<usize>) -> Vec<u8> {
     }
     let mut body = resp.bytes_stream();
     let mut chunks = 0;
-    while let Some(c) = body.next().await {
-        seen.extend_from_slice(&c.unwrap());
+    // A cut stream ends in an error after the chunks that did arrive.
+    while let Some(Ok(c)) = body.next().await {
+        seen.extend_from_slice(&c);
         chunks += 1;
         if abort_after == Some(chunks) {
             break;
@@ -93,6 +95,10 @@ async fn the_key_leaks_nowhere() {
         ("413 too large", Req::post(CHAT, &big).bearer(TOKEN)),
         ("200 JSON", Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN)),
         (
+            "200 responses",
+            Req::post("/v1/responses", "{}").origin(WAOS).bearer(TOKEN),
+        ),
+        (
             "200 models",
             Req::get("/v1/models?category=programming")
                 .origin(WAOS)
@@ -126,6 +132,44 @@ async fn the_key_leaks_nowhere() {
             .await
             .raw,
     ));
+
+    // Upstream too slow to send headers: 504.
+    let short = Timeouts {
+        connect: Duration::from_secs(1),
+        headers: Duration::from_millis(200),
+        stream_idle: Duration::from_millis(200),
+    };
+    let up_slow = spawn_upstream(Reply::Delay(Duration::from_secs(1))).await;
+    let v504 = spawn_valet_timeouts(
+        &ConfigBuilder {
+            base_url: up_slow.base_url(),
+            ..ConfigBuilder::default()
+        },
+        short,
+    )
+    .await;
+    seen.push((
+        "504 timeout",
+        v504.send(Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN))
+            .await
+            .raw,
+    ));
+
+    // A stream that stalls and is cut by the idle limit.
+    let up_stall = spawn_upstream(Reply::SseStall {
+        n: 2,
+        stall: Duration::from_secs(1),
+    })
+    .await;
+    let vstall = spawn_valet_timeouts(
+        &ConfigBuilder {
+            base_url: up_stall.base_url(),
+            ..ConfigBuilder::default()
+        },
+        short,
+    )
+    .await;
+    seen.push(("idle cut", stream(&vstall, None).await));
 
     // A full stream, and one aborted after the first chunk.
     let up_sse = spawn_upstream(Reply::Sse {
@@ -162,7 +206,7 @@ async fn the_key_leaks_nowhere() {
     for (name, raw) in &seen {
         assert!(!raw.is_empty(), "{name}: no response");
     }
-    for up in [&up_ok, &up_429, &up_sse, &up_cut] {
+    for up in [&up_ok, &up_429, &up_slow, &up_stall, &up_sse, &up_cut] {
         let got = up.received();
         assert!(!got.is_empty());
         assert_eq!(
