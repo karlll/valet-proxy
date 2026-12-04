@@ -1,5 +1,5 @@
-//! M0 T7: the upstream key appears in no response (status line, headers, body) and no
-//! log line, in any scenario M0 serves. The fake upstream is the only place it may
+//! M0 T7, extended in M1: the upstream key appears in no response (status line,
+//! headers, body) and no log line, in any scenario valet serves. The fake upstream is the only place it may
 //! arrive.
 
 mod common;
@@ -92,6 +92,13 @@ async fn the_key_leaks_nowhere() {
         ),
         ("413 too large", Req::post(CHAT, &big).bearer(TOKEN)),
         ("200 JSON", Req::post(CHAT, "{}").origin(WAOS).bearer(TOKEN)),
+        (
+            "200 models",
+            Req::get("/v1/models?category=programming")
+                .origin(WAOS)
+                .bearer(TOKEN),
+        ),
+        ("401 models", Req::get("/v1/models").origin(WAOS)),
     ];
     for (name, req) in cases {
         seen.push((name, v.send(req).await.raw));

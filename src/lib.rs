@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::Method;
 use axum::middleware::{from_fn, from_fn_with_state};
-use axum::routing::post;
+use axum::routing::{get, post};
 
 use crate::config::Config;
 use crate::error::ApiError;
@@ -60,6 +60,7 @@ impl AppState {
 pub const ROUTES: &[(&str, Method)] = &[
     ("/v1/chat/completions", Method::POST),
     ("/v1/responses", Method::POST),
+    ("/v1/models", Method::GET),
 ];
 
 /// The whole HTTP application: the pipeline front (Host, Origin, preflight, CORS)
@@ -70,6 +71,7 @@ pub fn app(state: AppState) -> Router {
         let handler = match (*path, method) {
             ("/v1/chat/completions", &Method::POST) => post(upstream::chat_completions),
             ("/v1/responses", &Method::POST) => post(upstream::responses),
+            ("/v1/models", &Method::GET) => get(upstream::models),
             _ => unreachable!("every route in ROUTES has a handler"),
         };
         router = router.route(path, handler);

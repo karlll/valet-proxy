@@ -31,14 +31,14 @@ order is visible in one place; step 4 is the router built from `ROUTES` (`src/li
 step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; steps 7 and
 9 are `upstream::forward` (`src/upstream.rs`), shared by every route through an
 `Endpoint` (upstream path, whether a body is read). Steps 6 and 8, the allowlist part
-of 7, `/v1/models`, and the 504 are *(planned)*.
+of 7, and the 504 are *(planned)*.
 
 | # | Check | Refusal | Notes |
 |---|---|---|---|
 | 1 | `Host` is one of the listener's `hosts` | 421; body names the expected address | Skipped on Unix socket listeners (D10) |
 | 2 | `Origin`, if present, is in `[cors].origins` | 403, no CORS headers, logged at `info` | Absent `Origin` = non-browser client |
 | 3 | `OPTIONS` preflight → answered here | Any refused preflight: 403, no CORS headers (D6) | No token, no body, no upstream call |
-| 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST), `/v1/responses` (POST); *(planned)* `/v1/models` (GET) |
+| 4 | Path and method are on the fixed list | 404 | `/v1/chat/completions` (POST), `/v1/responses` (POST), `/v1/models` (GET; query string passed through, D22) |
 | 5 | `Authorization: Bearer <token>` matches a client | 401, OpenAI error format | SHA-256 of the token, compared in constant time |
 | 6 | Client's origin rule (F15) | 403 | Browser token only with its origin; local token only without one |
 | 7 | Body read in full up to the size cap (4 MiB), then checked (D4) | 413 / 400 | Must be a JSON object; *(planned)* allowlist and extras rules (D1) |

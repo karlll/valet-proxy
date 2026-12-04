@@ -309,8 +309,8 @@ pub fn capture_logs() -> Logs {
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What the fake upstream answers to `POST <base>/chat/completions` and
-/// `POST <base>/responses`.
+/// What the fake upstream answers to `POST <base>/chat/completions`,
+/// `POST <base>/responses` and `GET <base>/models`.
 #[derive(Clone)]
 pub enum Reply {
     /// A status and a JSON body.
@@ -324,6 +324,8 @@ pub enum Reply {
 pub struct Received {
     pub method: String,
     pub path: String,
+    /// The query string, without `?`.
+    pub query: Option<String>,
     /// Lowercased names.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -414,6 +416,7 @@ pub async fn spawn_upstream(reply: Reply) -> FakeUpstream {
             state.lock().unwrap().received.push(Received {
                 method: parts.method.to_string(),
                 path: parts.uri.path().to_owned(),
+                query: parts.uri.query().map(str::to_owned),
                 headers: parts
                     .headers
                     .iter()
@@ -474,7 +477,8 @@ pub async fn spawn_upstream(reply: Reply) -> FakeUpstream {
             "/api/v1/chat/completions",
             axum::routing::post(handler.clone()),
         )
-        .route("/api/v1/responses", axum::routing::post(handler));
+        .route("/api/v1/responses", axum::routing::post(handler.clone()))
+        .route("/api/v1/models", axum::routing::get(handler));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {

@@ -11,10 +11,11 @@ It serves programs on the same machine and agents in a browser tab, such as
 [waos](https://waos.computer). It answers CORS for the browser origins you list.
 
 > **Status: M1 in progress.** `POST /v1/chat/completions` and `POST /v1/responses`,
-> streamed and not, with the Host, Origin, CORS and token checks. OpenRouter's Responses
-> API is stateless: resend the conversation each time (`previous_response_id` and
-> `store: true` get a 400). Not yet: `/v1/models`, `valet token new`,
-> model allowlists, rate limits, other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+> streamed and not, and `GET /v1/models` (OpenRouter's full list), with the Host,
+> Origin, CORS and token checks. OpenRouter's Responses API is stateless: resend the
+> conversation each time (`previous_response_id` and `store: true` get a 400). Not yet:
+> `valet token new`, model allowlists, rate limits, other listeners. See
+> [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Quick start
 

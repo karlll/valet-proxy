@@ -34,7 +34,9 @@ pub fn client() -> reqwest::Client {
 pub struct Endpoint {
     /// Path below the configured `base_url`, without a leading slash.
     pub upstream_path: &'static str,
-    /// Whether the request has a body that is read, checked (D4) and forwarded.
+    /// Whether the request has a body that is read, checked (D4) and forwarded. An
+    /// endpoint without a body is a `GET`: its query string is passed through instead,
+    /// and no `Content-Type` is sent.
     pub reads_body: bool,
 }
 
@@ -51,6 +53,12 @@ pub const RESPONSES: Endpoint = Endpoint {
     reads_body: true,
 };
 
+/// `GET /v1/models`: OpenRouter's model list, unfiltered (D22).
+pub const MODELS: Endpoint = Endpoint {
+    upstream_path: "models",
+    reads_body: false,
+};
+
 /// `POST /v1/chat/completions`: check the body, forward it with the real key, and
 /// stream the upstream response back.
 pub async fn chat_completions(State(state): State<AppState>, req: Request) -> Response {
@@ -62,6 +70,11 @@ pub async fn responses(State(state): State<AppState>, req: Request) -> Response 
     forward(&state, &RESPONSES, req).await
 }
 
+/// `GET /v1/models`: forwarded with the client's query string.
+pub async fn models(State(state): State<AppState>, req: Request) -> Response {
+    forward(&state, &MODELS, req).await
+}
+
 /// Forward `req` to `endpoint` with the real key and stream the response back.
 pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Response {
     let method = req.method().clone();
@@ -71,7 +84,15 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         .base_url
         .as_str()
         .trim_end_matches('/');
-    let url = format!("{base}/{}", endpoint.upstream_path);
+    let mut url = format!("{base}/{}", endpoint.upstream_path);
+    if !endpoint.reads_body
+        && let Some(query) = req.uri().query()
+    {
+        // Only the query: the path is fixed (F6), and a request-target's query cannot
+        // change the host, scheme or port.
+        url.push('?');
+        url.push_str(query);
+    }
     let mut outgoing = state
         .http()
         .request(method, url)
