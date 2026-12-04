@@ -117,8 +117,16 @@ with 403, and the message names the entry that would allow it.
 target/release/valet                       # or: valet --config <path>
 ```
 
-valet logs one line per request to stderr: method, path, origin, client, status, latency.
-It never logs tokens, the key, or request and response bodies. `RUST_LOG=debug` shows more.
+valet logs one line per request to stderr: method, path, origin, client, model, status,
+latency. The model is the one the request asked for (refused ones too), or `-` when there
+is none. It never logs tokens, the key, or request and response bodies. `RUST_LOG=debug`
+shows more. For a log collector, write JSON lines instead, one object per line with the
+same fields at the top level:
+
+```toml
+[log]
+format = "json"   # default "text"
+```
 
 ### 6. Call it
 

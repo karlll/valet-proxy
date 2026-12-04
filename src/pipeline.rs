@@ -16,7 +16,7 @@ use subtle::ConstantTimeEq;
 use crate::AppState;
 use crate::cors;
 use crate::error::ApiError;
-use crate::upstream::{X_RATELIMIT_REMAINING, set_rate_headers};
+use crate::upstream::{RequestedModel, X_RATELIMIT_REMAINING, set_rate_headers};
 
 /// Host and Origin checks, then the rest of the router; CORS headers on the response
 /// when the origin was allowed.
@@ -81,8 +81,9 @@ pub async fn front(State(state): State<AppState>, req: Request, next: Next) -> R
     resp
 }
 
-/// One log line per request: method, path, origin, status, latency. Header values
-/// other than `Origin` and bodies are never logged (S3, S9, D15).
+/// One log line per request: method, path, origin, client, model, status, latency.
+/// Header values other than `Origin` and bodies are never logged (S3, S9, D15); the
+/// model is the body's `model` string, clipped, set by `forward` as [`RequestedModel`].
 pub async fn access_log(req: Request, next: Next) -> Response {
     let start = Instant::now();
     let method = req.method().clone();
@@ -94,11 +95,16 @@ pub async fn access_log(req: Request, next: Next) -> Response {
         .map(str::to_owned);
     let resp = next.run(req).await;
     let client = resp.extensions().get::<ClientName>().map(|c| c.0.as_str());
+    let model = resp
+        .extensions()
+        .get::<RequestedModel>()
+        .map(|m| m.0.as_str());
     tracing::info!(
         %method,
         path,
         origin = origin.as_deref().unwrap_or("-"),
         client = client.unwrap_or("-"),
+        model = model.unwrap_or("-"),
         status = resp.status().as_u16(),
         latency_ms = start.elapsed().as_secs_f64() * 1000.0,
         "request",

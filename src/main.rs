@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use tracing_subscriber::EnvFilter;
+use valet_proxy::config::LogFormat;
 use valet_proxy::{AppState, config, key, token};
 
 const USAGE: &str = "usage: valet [--config <path>]
@@ -109,6 +110,9 @@ async fn run() -> Result<(), String> {
         None => default_config_path()?,
     };
     let config = config::load(&path).map_err(|e| e.to_string())?;
+    // After the config (plan choice 6): the format is in it. Errors before this point
+    // go to stderr as plain text.
+    init_logging(config.log.format);
     // Fail closed (S10): no key, no proxy.
     let key = key::load(&config.upstream).map_err(|e| e.to_string())?;
 
@@ -148,15 +152,20 @@ async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
+/// Log to stderr in the configured format (D31); `RUST_LOG` sets the level.
+fn init_logging(format: LogFormat) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr);
+    match format {
+        LogFormat::Text => builder.with_ansi(std::io::stderr().is_terminal()).init(),
+        LogFormat::Json => builder.json().flatten_event(true).with_ansi(false).init(),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
-        .init();
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

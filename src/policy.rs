@@ -264,7 +264,7 @@ fn present<'b>(body: &'b Map<String, Value>, key: &str) -> Option<&'b Value> {
 }
 
 /// At most [`MAX_ECHO`] characters of a value from the body, for errors and logs.
-fn clip(s: &str) -> String {
+pub(crate) fn clip(s: &str) -> String {
     match s.char_indices().nth(MAX_ECHO) {
         Some((at, _)) => format!("{}…", &s[..at]),
         None => s.to_owned(),

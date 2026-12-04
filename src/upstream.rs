@@ -132,8 +132,20 @@ pub async fn models(State(state): State<AppState>, req: Request) -> Response {
     forward(&state, &MODELS, req).await
 }
 
-/// Forward `req` to `endpoint` with the real key and stream the response back.
+/// Forward `req` to `endpoint` with the real key and stream the response back. Every
+/// response after the body was parsed carries the [`RequestedModel`], refusals included.
 pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Response {
+    let mut model = None;
+    let resp = forward_inner(state, endpoint, req, &mut model).await;
+    with_model(resp, model)
+}
+
+async fn forward_inner(
+    state: &AppState,
+    endpoint: &Endpoint,
+    req: Request,
+    requested_model: &mut Option<RequestedModel>,
+) -> Response {
     let method = req.method().clone();
     let base = state
         .config()
@@ -158,7 +170,6 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
     else {
         return ApiError::invalid_api_key().into_response();
     };
-    let mut requested_model = None;
     let mut outgoing = state
         .http()
         .request(method, url)
@@ -194,6 +205,11 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
             return ApiError::invalid_json().into_response();
         };
         if endpoint.checks_policy {
+            // For the access log; clipped like every value echoed from the body.
+            *requested_model = parsed
+                .get("model")
+                .and_then(Value::as_str)
+                .map(|m| RequestedModel(crate::policy::clip(m)));
             // Plan choice 2: the parsed copy is checked; the bytes go upstream as sent.
             if let Err(refusal) = policy.check_body(&parsed) {
                 let error = ApiError::from(&refusal);
@@ -205,10 +221,6 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
                 );
                 return error.into_response();
             }
-            requested_model = parsed
-                .get("model")
-                .and_then(Value::as_str)
-                .map(|m| RequestedModel(m.to_owned()));
         }
         outgoing = outgoing.header(CONTENT_TYPE, content_type).body(body);
     }
@@ -225,7 +237,7 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
             resp.headers_mut()
                 .insert(RETRY_AFTER, HeaderValue::from(retry_after_s));
             set_rate_headers(&mut resp, rate);
-            return with_model(resp, requested_model);
+            return resp;
         }
     };
 
@@ -276,7 +288,7 @@ pub async fn forward(state: &AppState, endpoint: &Endpoint, req: Request) -> Res
         .body(Body::from_stream(body))
         .expect("status and content-type come from a valid response");
     set_rate_headers(&mut resp, rate);
-    with_model(resp, requested_model)
+    resp
 }
 
 /// `resp` with the [`RequestedModel`] extension, if there is one.

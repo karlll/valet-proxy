@@ -104,7 +104,8 @@ plus `[upstream] referer` and `title` (M1), and any unknown key is an error. The
 - `requests_per_minute` is 1 to 100 000, default 60 (D30). `[log] format` is `text`
   (default) or `json` (D31).
 - Origins, models, extras and rate are in effect (F15, step 6; D1, step 7; D30, step
-  8). `[log] format` is checked here but takes effect with T6. `models` and `extras`
+  8). `[log] format` picks the subscriber in `main`, after the config
+  loads (errors before that go to stderr as plain text). `models` and `extras`
   also filter `/v1/models` (D32).
 
 ## 4a. The key
