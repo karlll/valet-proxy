@@ -34,11 +34,15 @@ fn push_hex(out: &mut String, bytes: &[u8]) {
 }
 
 /// The `[[client]]` block for a token, ready to paste into `valet.toml`. The name is
-/// written as a TOML string, so any name is safe.
+/// written as a TOML string, so any name is safe. `models` is required (D34): the block
+/// allows every model and says how to narrow it; `origins` is left at its default,
+/// local programs only, with a comment for browser clients.
 pub fn client_block(name: &str, token: &str) -> String {
     let quoted = toml::Value::String(name.to_owned()).to_string();
     format!(
-        "[[client]]\nname = {quoted}\ntoken_sha256 = \"{}\"\n",
+        "[[client]]\nname = {quoted}\ntoken_sha256 = \"{}\"\n\
+         models = [\"*\"]                 # narrow it: e.g. [\"anthropic/claude-haiku-*\"]\n\
+         # origins = [\"https://…\"]      # for a browser client; also in [cors].origins\n",
         sha256_hex(token)
     )
 }

@@ -86,11 +86,20 @@ plus `[upstream] referer` and `title` (M1), and any unknown key is an error. The
 - Exactly one `[[listen]]` in M0, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
   *(planned, M3)* more listeners, and `allow_any_interface = true` to allow those addresses.
 - *(planned, M3)* A Unix socket listener has no `hosts` key; any other listener must have one (D10).
-- *(planned, M2)* Every origin a `[[client]]` lists is also in `[cors].origins` (D7).
+- Every origin a `[[client]]` lists is also in `[cors].origins` (D7), and passes the same
+  exact-origin rule. Default `origins = []`: local programs only (D34).
 - Origins are exact serialized origins (`scheme://host[:port]`): no `*`, no `null`, no
   path or trailing slash, no default port, lower case (S11). `allow_headers` and
   `expose_headers` are header names without `*`.
 - At least one `[[client]]`; unique names; `token_sha256` is 64 hex characters.
+- Each client has a non-empty `models` (D34): patterns of printable ASCII without spaces
+  or `:`, where `*` matches any run of characters (D27).
+- `extras` entries are `web_search`, `nitro`, `plugin:<id>` or `tool:<type>` (D28);
+  `plugin:web`, the web-search tool types and `tool:function` are refused with a hint.
+- `requests_per_minute` is 1 to 100 000, default 60 (D30). `[log] format` is `text`
+  (default) or `json` (D31).
+- The config keys are checked here but take effect only as M2's tasks land: origins
+  (T2), models and extras (T3, T4), rate (T5), log format (T6).
 
 ## 4a. The key
 

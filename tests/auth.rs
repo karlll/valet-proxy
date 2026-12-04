@@ -11,7 +11,9 @@ const OTHER_SHA256: &str = "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f
 
 fn two_clients() -> ConfigBuilder {
     ConfigBuilder {
-        extra: format!("\n[[client]]\nname = \"second\"\ntoken_sha256 = \"{OTHER_SHA256}\"\n"),
+        extra: format!(
+            "\n[[client]]\nname = \"second\"\ntoken_sha256 = \"{OTHER_SHA256}\"\nmodels = [\"*\"]\n"
+        ),
         ..ConfigBuilder::default()
     }
 }

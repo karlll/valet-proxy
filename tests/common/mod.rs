@@ -29,6 +29,9 @@ pub struct ConfigBuilder {
     pub base_url: String,
     /// Extra raw TOML lines in the `[upstream]` table (e.g. `title = "x"`).
     pub upstream_extra: String,
+    /// The test client's lines after its name and hash: `models` (required) and any
+    /// of `origins`, `extras`, `requests_per_minute`.
+    pub client: String,
     /// Extra raw TOML appended at the end (e.g. more `[[client]]` tables).
     pub extra: String,
 }
@@ -41,6 +44,7 @@ impl Default for ConfigBuilder {
             // a quick 502, and no test ever reaches the real OpenRouter.
             base_url: "http://127.0.0.1:9/api/v1".into(),
             upstream_extra: String::new(),
+            client: "models = [\"*\"]".into(),
             extra: String::new(),
         }
     }
@@ -71,9 +75,11 @@ origins = [{origins}]
 [[client]]
 name = "test"
 token_sha256 = "{TOKEN_SHA256}"
+{client}
 {extra}"#,
             base_url = self.base_url,
             upstream_extra = self.upstream_extra,
+            client = self.client,
             extra = self.extra,
         );
         let mut c = config::parse(&text).expect("test config parses");

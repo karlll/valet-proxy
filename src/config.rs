@@ -1,6 +1,7 @@
 //! Loading and validating `valet.toml`.
 //!
-//! The schema is the M0 subset of the PRD's (see `docs/plans/m0.md`, "Configuration").
+//! The schema is the PRD's, without the keys of M3 (see `docs/plans/m0.md`,
+//! "Configuration", and `docs/plans/m2.md`, "Configuration").
 //! Unknown keys are an error (`deny_unknown_fields`), so a config written for a later
 //! milestone fails to load instead of running without the rules it asks for.
 
@@ -39,6 +40,11 @@ pub const DEFAULT_EXPOSE_HEADERS: &[&str] =
 /// Default `[cors].max_age_seconds`.
 pub const DEFAULT_MAX_AGE_SECONDS: u32 = 600;
 
+/// Default `[[client]] requests_per_minute` (D30).
+pub const DEFAULT_REQUESTS_PER_MINUTE: u32 = 60;
+/// Highest `requests_per_minute` accepted.
+pub const MAX_REQUESTS_PER_MINUTE: u32 = 100_000;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -49,6 +55,8 @@ pub struct Config {
     pub cors: Cors,
     #[serde(default)]
     pub client: Vec<Client>,
+    #[serde(default)]
+    pub log: Log,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,6 +96,43 @@ pub struct Client {
     pub name: String,
     /// Hex SHA-256 of the client's proxy token; stored lowercase after validation.
     pub token_sha256: String,
+    /// The origins this client's token is accepted with (F15). Empty: local programs
+    /// only, never with an `Origin` (D34). Each must also be in `[cors].origins` (D7).
+    #[serde(default)]
+    pub origins: Vec<String>,
+    /// Model id patterns (D27). Required (D34): `None` fails validation; it is an
+    /// `Option` only so that the error can say what to write.
+    pub models: Option<Vec<String>>,
+    /// Paid extras this client may use (D28): `web_search`, `nitro`, `plugin:<id>`,
+    /// `tool:<type>`.
+    #[serde(default)]
+    pub extras: Vec<String>,
+    /// Token-bucket size and refill per minute (D30).
+    #[serde(default = "default_requests_per_minute")]
+    pub requests_per_minute: u32,
+}
+
+impl Client {
+    /// The validated model patterns (empty only before validation).
+    pub fn model_patterns(&self) -> &[String] {
+        self.models.as_deref().unwrap_or_default()
+    }
+}
+
+/// `[log]` (D31).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Log {
+    pub format: LogFormat,
+}
+
+/// How log lines are written: the same fields either way (D31).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    #[default]
+    Text,
+    Json,
 }
 
 impl Default for Cors {
@@ -105,6 +150,10 @@ impl Default for Cors {
             max_age_seconds: DEFAULT_MAX_AGE_SECONDS,
         }
     }
+}
+
+fn default_requests_per_minute() -> u32 {
+    DEFAULT_REQUESTS_PER_MINUTE
 }
 
 fn default_base_url() -> Url {
@@ -308,9 +357,92 @@ impl Config {
                 ));
             }
             c.token_sha256 = c.token_sha256.to_ascii_lowercase();
+
+            for (j, o) in c.origins.iter().enumerate() {
+                let key = format!("client[{i}].origins[{j}]");
+                check_origin(o).map_err(|m| invalid(&key, m))?;
+                if !self.cors.origins.contains(o) {
+                    return Err(invalid(
+                        key,
+                        format!("{o:?} must also be listed in [cors].origins"),
+                    ));
+                }
+            }
+
+            let Some(models) = &c.models else {
+                return Err(invalid(
+                    format!("client[{i}].models"),
+                    "is required: list the model id patterns this client may call, \
+                     or write models = [\"*\"] for every model",
+                ));
+            };
+            if models.is_empty() {
+                return Err(invalid(
+                    format!("client[{i}].models"),
+                    "must list at least one model id pattern, such as \"anthropic/*\"",
+                ));
+            }
+            for (j, m) in models.iter().enumerate() {
+                check_model_pattern(m)
+                    .map_err(|e| invalid(format!("client[{i}].models[{j}]"), e))?;
+            }
+
+            for (j, e) in c.extras.iter().enumerate() {
+                check_extra(e).map_err(|m| invalid(format!("client[{i}].extras[{j}]"), m))?;
+            }
+
+            if !(1..=MAX_REQUESTS_PER_MINUTE).contains(&c.requests_per_minute) {
+                return Err(invalid(
+                    format!("client[{i}].requests_per_minute"),
+                    format!("must be between 1 and {MAX_REQUESTS_PER_MINUTE}"),
+                ));
+            }
         }
         Ok(())
     }
+}
+
+/// A model id pattern (D27): printable ASCII without spaces; `*` is the only special
+/// character; no `:`, since suffixes are allowed through `extras` (D28).
+fn check_model_pattern(p: &str) -> Result<(), String> {
+    if p.is_empty() {
+        return Err("must not be empty".into());
+    }
+    if !p.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(format!("{p:?}: printable ASCII without spaces only"));
+    }
+    if p.contains(':') {
+        return Err(format!(
+            "{p:?}: no `:` suffix in a pattern; suffixes such as :online are allowed through extras"
+        ));
+    }
+    Ok(())
+}
+
+/// An `extras` entry (D28).
+fn check_extra(e: &str) -> Result<(), String> {
+    match e {
+        "web_search" | "nitro" => return Ok(()),
+        "plugin:web" => return Err("web search is allowed with \"web_search\"".into()),
+        "tool:function" => return Err("function tools are always allowed".into()),
+        "tool:openrouter:web_search" | "tool:web_search" | "tool:web_search_preview" => {
+            return Err("web search is allowed with \"web_search\"".into());
+        }
+        _ => {}
+    }
+    for prefix in ["plugin:", "tool:"] {
+        if let Some(rest) = e.strip_prefix(prefix) {
+            if rest.is_empty() || !rest.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                return Err(format!(
+                    "{e:?}: {prefix} needs a name after it, without spaces"
+                ));
+            }
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{e:?} is not an extra; use \"web_search\", \"nitro\", \"plugin:<id>\" or \"tool:<type>\""
+    ))
 }
 
 /// An allowed origin must be an exact, serialized origin: `scheme://host[:port]` as a
@@ -375,6 +507,7 @@ origins = ["https://waos.computer", "http://localhost:5173"]
 [[client]]
 name = "waos"
 token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+models = ["*"]
 "#;
 
     fn validated(text: &str) -> Result<Config, ValidationError> {
@@ -395,46 +528,55 @@ token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
         assert_eq!(c.client[0].name, "waos");
     }
 
-    /// The PRD's example config without the keys of later milestones loads (its whole
-    /// `[upstream]` section included), and the CORS defaults apply where it leaves them
-    /// out.
+    /// The PRD's example config, taken from `docs/PRD.md` itself, loads with the
+    /// `<hash>` placeholders filled in; the CORS and client defaults apply where it leaves
+    /// keys out.
     #[test]
-    fn prd_example_without_later_keys_loads() {
-        let text = r#"
-[[listen]]
-address = "127.0.0.1:8080"              # the default; serves local programs and browser tabs
-hosts = ["127.0.0.1:8080"]              # accepted Host values (F11)
-
-[upstream]
-base_url = "https://openrouter.ai/api/v1"
-key_env = "OPENROUTER_API_KEY"          # or key_file = "..." (mode 0600); exactly one
-referer = "https://example.local"
-title = "valet"
-
-[cors]
-origins = ["https://waos.computer", "http://localhost:5173"]
-max_age_seconds = 600
-
-[[client]]
-name = "cli"                            # local programs: no Origin allowed
-token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-
-[[client]]
-name = "waos"                           # agents in waos: only with this origin
-token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752"
-"#;
-        let c = validated(text).unwrap();
+    fn prd_example_loads() {
+        let prd = include_str!("../docs/PRD.md");
+        let start = prd
+            .find("```toml\n[[listen]]")
+            .expect("PRD has the example")
+            + 8;
+        let end = start + prd[start..].find("```").unwrap();
+        let text = prd[start..end].replace(
+            "<hash>",
+            "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752",
+        );
+        let c = validated(&text).unwrap();
         assert_eq!(c.upstream.referer.as_deref(), Some("https://example.local"));
         assert_eq!(c.upstream.title.as_deref(), Some("valet"));
-        assert_eq!(c.cors.allow_headers, DEFAULT_ALLOW_HEADERS);
-        assert_eq!(c.cors.expose_headers, DEFAULT_EXPOSE_HEADERS);
         assert_eq!(c.cors.max_age_seconds, 600);
         assert_eq!(c.client.len(), 2);
+        let (cli, waos) = (&c.client[0], &c.client[1]);
+        assert!(cli.origins.is_empty());
+        assert_eq!(cli.model_patterns(), ["anthropic/*", "openai/gpt-*"]);
+        assert_eq!(cli.requests_per_minute, 60);
+        assert_eq!(
+            waos.origins,
+            ["https://waos.computer", "http://localhost:5173"]
+        );
+        assert_eq!(waos.requests_per_minute, 20);
         // Stored lowercase.
         assert_eq!(
-            c.client[1].token_sha256,
+            waos.token_sha256,
             "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
         );
+        assert_eq!(c.log.format, LogFormat::Text);
+    }
+
+    /// The config in README.md's quick start loads once its placeholders are filled in.
+    #[test]
+    fn readme_example_loads() {
+        let readme = include_str!("../README.md");
+        let start = readme
+            .find("```toml\n[[listen]]")
+            .expect("README has the example")
+            + 8;
+        let end = start + readme[start..].find("```").unwrap();
+        let text = readme[start..end].replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
+        let c = validated(&text).unwrap();
+        assert_eq!(c.client[0].model_patterns(), ["*"]);
     }
 
     #[test]
@@ -452,10 +594,10 @@ token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752
     fn unknown_key_is_refused_and_named() {
         let text = VALID.replace(
             "name = \"waos\"",
-            "name = \"waos\"\nmodels = [\"anthropic/*\"]",
+            "name = \"waos\"\nmodel_list = [\"anthropic/*\"]",
         );
         let err = parse(&text).expect_err("unknown key must fail");
-        assert!(err.contains("models"), "{err}");
+        assert!(err.contains("model_list"), "{err}");
     }
 
     #[test]
@@ -667,7 +809,7 @@ token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752
     #[test]
     fn a_client_is_required() {
         let text = VALID.replace(
-            "[[client]]\nname = \"waos\"\ntoken_sha256 = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n",
+            "[[client]]\nname = \"waos\"\ntoken_sha256 = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\nmodels = [\"*\"]\n",
             "",
         );
         assert_eq!(error_key(&text), "client");
@@ -676,7 +818,7 @@ token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752
     #[test]
     fn client_names_are_unique_and_non_empty() {
         let dup = format!(
-            "{VALID}\n[[client]]\nname = \"waos\"\ntoken_sha256 = \"{}\"\n",
+            "{VALID}\n[[client]]\nname = \"waos\"\ntoken_sha256 = \"{}\"\nmodels = [\"*\"]\n",
             "a".repeat(64)
         );
         assert_eq!(error_key(&dup), "client[1].name");
@@ -693,6 +835,102 @@ token_sha256 = "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752
             );
             assert_eq!(error_key(&text), "client[0].token_sha256", "{bad}");
         }
+    }
+
+    /// `VALID` with `line` added to its `[[client]]`.
+    fn client_with(line: &str) -> String {
+        VALID.replace("models = [\"*\"]\n", &format!("models = [\"*\"]\n{line}\n"))
+    }
+
+    #[test]
+    fn client_defaults() {
+        let c = validated(VALID).unwrap();
+        let client = &c.client[0];
+        assert!(client.origins.is_empty());
+        assert!(client.extras.is_empty());
+        assert_eq!(client.requests_per_minute, DEFAULT_REQUESTS_PER_MINUTE);
+        assert_eq!(client.requests_per_minute, 60);
+        assert_eq!(c.log.format, LogFormat::Text);
+    }
+
+    #[test]
+    fn models_are_required_with_a_hint() {
+        let err = validated(&VALID.replace("models = [\"*\"]\n", "")).unwrap_err();
+        assert_eq!(err.key, "client[0].models");
+        assert!(err.message.contains("models = [\"*\"]"), "{}", err.message);
+        let empty = VALID.replace("models = [\"*\"]", "models = []");
+        assert_eq!(error_key(&empty), "client[0].models");
+    }
+
+    #[test]
+    fn model_patterns_are_checked() {
+        let ok = VALID.replace(
+            "models = [\"*\"]",
+            "models = [\"anthropic/*\", \"openai/gpt-*\", \"x/y\"]",
+        );
+        assert_eq!(validated(&ok).unwrap().client[0].model_patterns().len(), 3);
+        for bad in ["", "a/b:online", "a b", "ö"] {
+            let text = VALID.replace("models = [\"*\"]", &format!("models = [\"*\", {bad:?}]"));
+            assert_eq!(error_key(&text), "client[0].models[1]", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn client_origins_must_be_cors_origins() {
+        let ok = client_with("origins = [\"https://waos.computer\"]");
+        assert_eq!(
+            validated(&ok).unwrap().client[0].origins,
+            ["https://waos.computer"]
+        );
+        let missing = client_with("origins = [\"https://other.example\"]");
+        let err = validated(&missing).unwrap_err();
+        assert_eq!(err.key, "client[0].origins[0]");
+        assert!(err.message.contains("[cors].origins"), "{}", err.message);
+        for bad in ["*", "null", "https://waos.computer/"] {
+            let text = client_with(&format!("origins = [{bad:?}]"));
+            assert_eq!(error_key(&text), "client[0].origins[0]", "{bad}");
+        }
+    }
+
+    #[test]
+    fn extras_are_checked() {
+        let ok = client_with(
+            "extras = [\"web_search\", \"nitro\", \"plugin:response-healing\", \"tool:openrouter:datetime\"]",
+        );
+        assert_eq!(validated(&ok).unwrap().client[0].extras.len(), 4);
+        for (bad, hint) in [
+            ("plugin:web", "web_search"),
+            ("tool:openrouter:web_search", "web_search"),
+            ("tool:function", "always allowed"),
+            ("bogus", "not an extra"),
+            ("plugin:", "needs a name"),
+            ("tool:a b", "needs a name"),
+        ] {
+            let err = validated(&client_with(&format!("extras = [{bad:?}]"))).unwrap_err();
+            assert_eq!(err.key, "client[0].extras[0]", "{bad}");
+            assert!(err.message.contains(hint), "{bad}: {}", err.message);
+        }
+    }
+
+    #[test]
+    fn requests_per_minute_is_bounded() {
+        let ok = client_with("requests_per_minute = 5");
+        assert_eq!(validated(&ok).unwrap().client[0].requests_per_minute, 5);
+        for bad in ["0", "100001"] {
+            let text = client_with(&format!("requests_per_minute = {bad}"));
+            assert_eq!(error_key(&text), "client[0].requests_per_minute", "{bad}");
+        }
+        assert!(parse(&client_with("requests_per_minute = -1")).is_err());
+    }
+
+    #[test]
+    fn log_format() {
+        let json = format!("{VALID}\n[log]\nformat = \"json\"\n");
+        assert_eq!(validated(&json).unwrap().log.format, LogFormat::Json);
+        let text = format!("{VALID}\n[log]\nformat = \"text\"\n");
+        assert_eq!(validated(&text).unwrap().log.format, LogFormat::Text);
+        let err = parse(&format!("{VALID}\n[log]\nformat = \"xml\"\n")).unwrap_err();
+        assert!(err.contains("xml") || err.contains("format"), "{err}");
     }
 
     #[test]

@@ -37,6 +37,7 @@ key_env = "OPENROUTER_API_KEY"
 [[client]]
 name = "cli"
 token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+models = ["*"]
 "#,
     )
     .unwrap();
@@ -81,6 +82,7 @@ key_env = "VALET_TEST_KEY_THAT_IS_NOT_SET"
 [[client]]
 name = "cli"
 token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+models = ["*"]
 "#,
     )
     .unwrap();
@@ -127,6 +129,9 @@ fn token_new_prints_a_token_and_its_client_block() {
     assert_eq!(c.client.len(), 1);
     assert_eq!(c.client[0].name, "waos");
     assert_eq!(c.client[0].token_sha256, token::sha256_hex(&t.token));
+    // Pasted as printed, it is a local client allowed every model (D34).
+    assert_eq!(c.client[0].model_patterns(), ["*"]);
+    assert!(c.client[0].origins.is_empty());
 }
 
 #[test]

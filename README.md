@@ -55,6 +55,8 @@ Add this to valet.toml and restart valet:
 [[client]]
 name = "waos"
 token_sha256 = "…"
+models = ["*"]                 # narrow it: e.g. ["anthropic/claude-haiku-*"]
+# origins = ["https://…"]      # for a browser client; also in [cors].origins
 ```
 
 Give the `valet_…` token to the client and keep it somewhere safe: valet can't show it
@@ -85,9 +87,13 @@ origins = ["https://waos.computer", "http://localhost:5173"]
 [[client]]
 name = "waos"
 token_sha256 = "…"
+models = ["*"]                      # model ids this client may call; `*` matches anything
 ```
 
-Unknown keys are an error, so a typo doesn't silently turn a setting off.
+Unknown keys are an error, so a typo doesn't silently turn a setting off. Each
+`[[client]]` needs `models`: the model ids it may call, where `*` matches any run of
+characters (`anthropic/*`, `openai/gpt-*`), or `["*"]` for every model. A config from
+M1 without it doesn't load, and the error says what to add.
 
 ### 5. Run
 
