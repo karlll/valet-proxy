@@ -3,8 +3,9 @@ id: "42029920-ca69-494c-8d59-8672b288e907"
 number: 22
 title: "M2: Key-leak test, README and architecture for M2"
 createdAt: "2026-12-04T20:08:02.492121Z"
-updatedAt: "2026-12-04T20:08:02.492121Z"
-assignees: []
+updatedAt: "2026-12-04T21:25:54.302552Z"
+assignees:
+- "Claude Code"
 categories:
 - "m2"
 - "docs"
@@ -38,7 +39,15 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 ## Acceptance Criteria
 
-- [ ] `tests/no_key_leak.rs` passes with the new scenarios, in both log formats.
-- [ ] README examples load with the binary (as for M1).
+- [x] `tests/no_key_leak.rs` passes with the new scenarios, in both log formats.
+- [x] README examples load with the binary (as for M1).
 - [ ] Hand check by Karl (the exit demo, below).
-- [ ] Standard gates pass.
+- [x] Standard gates pass.
+
+## Implementation notes
+
+- `tests/no_key_leak.rs`: 29 scenarios (new: 403 client origin local/browser, 403 model, 403 model in `models`, 403 extra, 200 filtered `/v1/models`, 429 rate limit); each scenario's status is asserted from its name. The old "200 models" was really a 502 since #19; renamed "502 models not a list" (the `upstream_invalid_response` case). Logs captured as text and JSON at once via `common::capture_logs_text_and_json`.
+- README: status M2; "What each client may do" with the PRD-style two-client example (`config::tests::readme_client_example_loads`); D33 note; "Upgrading from M1". Quick-start client gained `origins` (its token was refused from waos since #17). Both README configs run with the binary (fake key, local refusals only).
+- architecture.md: Covers M2; § 2 step 8 and the access log described; § 4 lists M2's keys; § 4a the new leak scenarios.
+- `upstream.rs`: policy refusal log's `refused` is a plain string, not Debug.
+- Open: the exit demo (hand check by Karl).

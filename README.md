@@ -10,11 +10,13 @@ job and can be taken back.
 It serves programs on the same machine and agents in a browser tab, such as
 [waos](https://waos.computer). It answers CORS for the browser origins you list.
 
-> **Status: M1.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
-> not, and `GET /v1/models`, with the Host, Origin, CORS and
-> token checks, upstream time limits, and `valet token new`. From M2 so far: per-client
-> origins, model allowlists and paid extras on chat and Responses, `/v1/models`
-> filtered per client, and per-client rate limits. Not yet: other listeners. See [`docs/PLAN.md`](docs/PLAN.md).
+> **Status: M2.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
+> not, and `GET /v1/models`, with the Host, Origin, CORS and token checks, upstream time
+> limits and `valet token new`; per client: the origins its token may be used from, the
+> models and paid extras it may call (`/v1/models` shows only those), and a request
+> rate; an access log naming client and model, as text or JSON. Not yet (M3): other
+> listeners, reloading the config without a restart, service units. See
+> [`docs/PLAN.md`](docs/PLAN.md). Coming from M1? See [Upgrading from M1](#upgrading-from-m1).
 
 ## Quick start
 
@@ -89,10 +91,40 @@ origins = ["https://waos.computer", "http://localhost:5173"]
 name = "waos"
 token_sha256 = "…"
 models = ["*"]                      # model ids this client may call; `*` matches anything
+origins = ["https://waos.computer"] # a browser client: its token works only from here
 ```
 
-Unknown keys are an error, so a typo doesn't silently turn a setting off. Each
-`[[client]]` needs `models`: the model ids it may call, where `*` matches any run of
+Unknown keys are an error, so a typo doesn't silently turn a setting off.
+
+#### What each client may do
+
+A `[[client]]` has a name, its token's hash, and four keys that limit it. For example, a
+local program and agents in waos:
+
+```toml
+[[client]]
+name = "cli"                          # a local program: no origins, so no Origin allowed
+token_sha256 = "…"
+origins = []
+models = ["anthropic/*", "openai/gpt-*"]
+extras = ["web_search"]               # may use :online and web search
+requests_per_minute = 60
+
+[[client]]
+name = "waos"                         # agents in waos: only from these pages
+token_sha256 = "…"
+origins = ["https://waos.computer", "http://localhost:5173"]
+models = ["anthropic/claude-haiku-*"]
+requests_per_minute = 20
+```
+
+`origins` (default none) are the browser pages the token may be used from; each must
+also be in `[cors].origins`. A client without origins is a local program, and a request
+with an `Origin` is refused; a client with origins is refused without one of them. So a
+token taken from a browser page doesn't work from `curl`, and a local program's token
+doesn't work from a web page.
+
+Each `[[client]]` needs `models`: the model ids it may call, where `*` matches any run of
 characters (`anthropic/*`, `openai/gpt-*`), or `["*"]` for every model. A config from
 M1 without it doesn't load, and the error says what to add. A chat or Responses request
 must name a model, and every model in it (`model` and the fallback list `models`) must
@@ -110,6 +142,12 @@ Only requests valet would forward count: a refused one costs nothing.
 `plugin:<id>` for another plugin, `tool:<type>` for a built-in tool type other than
 `function` (e.g. `tool:openrouter:datetime`). A request using anything else is refused
 with 403, and the message names the entry that would allow it.
+
+valet checks only what a request asks for. Plugins you enable for the key in
+OpenRouter's account settings (web search on every request, for example) apply to every
+call, and valet can't see or refuse them: keep them off there, and allow extras per
+client here instead. Other request fields pass through unchecked, so the key's credit
+limit remains the backstop.
 
 ### 5. Run
 
@@ -198,6 +236,20 @@ flowing, a silence of 120 s ends it: valet closes the connection, so the client 
 stream that stops without its final event (or a body cut short), and valet logs
 `upstream stream idle; cut`. OpenRouter's keep-alive comments count as activity, so a
 slow model that is still thinking is not cut. The limits are fixed for now.
+
+## Upgrading from M1
+
+- Every `[[client]]` needs `models`. valet doesn't start without it and says what to
+  add; `models = ["*"]` keeps M1's behaviour.
+- A token used from a browser page needs that page in its client's `origins` (as well
+  as in `[cors].origins`), or it gets 403 `origin_not_allowed`. Use one client per kind
+  of caller: a token with `origins` no longer works from a local program.
+- A chat or Responses request must name a `model` (403 `model_not_allowed` otherwise),
+  and paid extras (`:online`, `:nitro`, `plugins`, `web_search_options`, built-in tool
+  types) need `extras`.
+- Each client may make 60 requests a minute unless `requests_per_minute` says
+  otherwise.
+- `/v1/models` lists only the models the token may call.
 
 ## Browsers and Chrome's "Loopback network" permission
 

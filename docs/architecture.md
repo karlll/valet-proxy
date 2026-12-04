@@ -1,6 +1,6 @@
 # valet-proxy: architecture and decisions
 
-*Covers: M1 (M2 decisions D27–D34 settled). Last updated: 2026-12-04.*
+*Covers: M2. Last updated: 2026-12-04.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -35,7 +35,16 @@ step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; st
 after the token matched. The policy part of step 7 is `policy::Policy::check_body`
 (`src/policy.rs`; one `Policy` per client, built at startup and held in `AppState`), which
 `forward` runs on the parsed body for chat and Responses; the bytes go upstream as the
-client sent them. Step 8 is *(planned)*.
+client sent them. Step 8 is `ratelimit::Limiter` (`src/ratelimit.rs`, one bucket per
+client, held in `AppState`), which `forward` asks for a token after step 7.
+
+`pipeline::access_log`, the outermost layer, writes one line per request at `info`:
+method, path, origin, client, model, status, latency (S9). The client comes from a
+`ClientName` response extension (`auth`), the model from `RequestedModel` (`forward`,
+the body's `model` string clipped to 120 characters, set as soon as the body parses, so
+refusals carry it too; `-` otherwise). `[log] format` picks text or one flat JSON
+object per line with the same fields (D31). No header value but `Origin`, and no body
+text, is ever logged (S3, D15).
 
 A refusal before step 7 leaves the request body unread. Closing the connection with
 unread bytes makes the kernel send a TCP reset, and the client can lose the refusal
@@ -83,12 +92,14 @@ every response to an authenticated client (`forward` sets them when it took a to
 ## 4. Configuration
 
 Schema as in the PRD; valet accepts the subset in `docs/plans/m0.md` ("Configuration")
-plus `[upstream] referer` and `title` (M1), and any unknown key is an error. These rules are enforced at load time
+plus `[upstream] referer` and `title` (M1), the client keys `origins`, `models`,
+`extras`, `requests_per_minute` and the `[log]` table (M2), and any unknown key is an
+error. These rules are enforced at load time
 (`src/config.rs`; startup fails otherwise, naming the file and the key):
 
 - Exactly one of `key_env` or `key_file` (D13). A `key_file` must not be readable by
   group or others (`0600` or `0400`); the key must be visible ASCII.
-- Exactly one `[[listen]]` in M0, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
+- Exactly one `[[listen]]` until M3, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
   *(planned, M3)* more listeners, and `allow_any_interface = true` to allow those addresses.
 - *(planned, M3)* A Unix socket listener has no `hosts` key; any other listener must have one (D10).
 - Every origin a `[[client]]` lists is also in `[cors].origins` (D7), and passes the same
@@ -115,7 +126,9 @@ compile time), zeroed on drop. Buffers that held the key while loading are zeroi
 only way out is `bearer()`, a header value marked sensitive. Copies outside valet's
 control remain: the process environment (`key_env`) and the bytes handed to `reqwest`.
 `tests/no_key_leak.rs` checks a response from every refusal and every endpoint (502, 504
-and an idle cut included) and every `trace`-level log line for it.
+and an idle cut included; from M2 the client-origin, model and extra 403s, the proxy's
+429, a filtered `/v1/models` and its 502 `upstream_invalid_response`) and every
+`trace`-level log line for it, written in both log formats.
 
 ## 5. Decisions
 

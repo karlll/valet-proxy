@@ -361,6 +361,35 @@ pub fn capture_logs() -> Logs {
     Logs(())
 }
 
+/// Like [`capture_logs`], but every event is written twice: once as a text line and
+/// once as a JSON line, as `valet` writes them with `[log] format = "json"` (D31).
+/// A test binary uses either this or [`capture_logs`], never both: the first one
+/// called installs the global subscriber.
+pub fn capture_logs_text_and_json() -> Logs {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("trace"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(|| ThreadWriter),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .flatten_event(true)
+                    .with_ansi(false)
+                    .with_writer(|| ThreadWriter),
+            )
+            .init();
+    });
+    THREAD_LOGS.with(|b| b.borrow_mut().clear());
+    Logs(())
+}
+
 // ---------------------------------------------------------------------------------
 // The fake upstream (D20): an in-process axum server standing in for OpenRouter.
 

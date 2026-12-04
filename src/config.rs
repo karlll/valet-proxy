@@ -577,6 +577,30 @@ models = ["*"]
         let text = readme[start..end].replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
         let c = validated(&text).unwrap();
         assert_eq!(c.client[0].model_patterns(), ["*"]);
+        assert_eq!(c.client[0].origins, ["https://waos.computer"]);
+    }
+
+    /// README.md's two-client example ("What each client may do") loads in place of the
+    /// quick start's client.
+    #[test]
+    fn readme_client_example_loads() {
+        let readme = include_str!("../README.md");
+        let fill = |t: &str| t.replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
+        let quick = readme.find("```toml\n[[listen]]").unwrap() + 8;
+        let quick = &readme[quick..quick + readme[quick..].find("# The block").unwrap()];
+        let start = readme
+            .find("```toml\n[[client]]\nname = \"cli\"")
+            .expect("README has the client example")
+            + 8;
+        let end = start + readme[start..].find("```").unwrap();
+        let c = validated(&fill(&format!("{quick}{}", &readme[start..end]))).unwrap();
+        let cli = &c.client[0];
+        assert!(cli.origins.is_empty());
+        assert_eq!(cli.model_patterns(), ["anthropic/*", "openai/gpt-*"]);
+        assert_eq!(cli.extras, ["web_search"]);
+        let waos = &c.client[1];
+        assert_eq!(waos.origins.len(), 2);
+        assert_eq!(waos.requests_per_minute, 20);
     }
 
     #[test]

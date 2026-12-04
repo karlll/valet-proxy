@@ -216,7 +216,7 @@ async fn forward_inner(
                 tracing::info!(
                     client = client_name,
                     code = error.code,
-                    refused = ?refusal.name(),
+                    refused = refusal.name().as_str(),
                     "refused: request not allowed for client",
                 );
                 return error.into_response();

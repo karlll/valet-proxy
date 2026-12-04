@@ -1,6 +1,6 @@
-//! M0 T7, extended in M1: the upstream key appears in no response (status line,
-//! headers, body) and no log line, in any scenario valet serves. The fake upstream is the only place it may
-//! arrive.
+//! M0 T7, extended in M1 and M2: the upstream key appears in no response (status
+//! line, headers, body) and no log line, text or JSON, in any scenario valet serves.
+//! The fake upstream is the only place it may arrive.
 
 mod common;
 
@@ -58,7 +58,7 @@ async fn stream(v: &TestValet, abort_after: Option<usize>) -> Vec<u8> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn the_key_leaks_nowhere() {
-    let logs = capture_logs();
+    let logs = capture_logs_text_and_json();
     let mut seen: Vec<(&str, Vec<u8>)> = Vec::new();
 
     // A valet in front of a fake upstream that answers 200 JSON.
@@ -105,16 +105,74 @@ async fn the_key_leaks_nowhere() {
                 .origin(WAOS)
                 .bearer(BROWSER_TOKEN),
         ),
+        // The fake's chat-shaped body is no model list (D32).
         (
-            "200 models",
+            "502 models not a list",
             Req::get("/v1/models?category=programming")
                 .origin(WAOS)
                 .bearer(BROWSER_TOKEN),
         ),
         ("401 models", Req::get("/v1/models").origin(WAOS)),
+        // F15: a local token with an Origin, a browser token without one.
+        (
+            "403 client origin, local",
+            Req::post(CHAT, BODY).origin(WAOS).bearer(TOKEN),
+        ),
+        (
+            "403 client origin, browser",
+            Req::post(CHAT, BODY).bearer(BROWSER_TOKEN),
+        ),
     ];
     for (name, req) in cases {
         seen.push((name, v.send(req).await.raw));
+    }
+
+    // M2 policy: a client allowed `anthropic/*`, no extras, 3 requests a minute, in
+    // front of an upstream whose answer is a model list.
+    let up_list = spawn_upstream(Reply::Json(
+        200,
+        models_list(&["anthropic/claude-x", "openai/gpt-5"]),
+    ))
+    .await;
+    let vp = spawn_valet(&ConfigBuilder {
+        base_url: up_list.base_url(),
+        client: "models = [\"anthropic/*\"]\nrequests_per_minute = 3".into(),
+        ..ConfigBuilder::default()
+    })
+    .await;
+    let policy_cases: Vec<(&str, Req)> = vec![
+        (
+            "403 model",
+            Req::post(CHAT, r#"{"model":"openai/gpt-5"}"#).bearer(TOKEN),
+        ),
+        (
+            "403 model in models",
+            Req::post(
+                CHAT,
+                r#"{"model":"anthropic/claude-x","models":["openai/gpt-5"]}"#,
+            )
+            .bearer(TOKEN),
+        ),
+        (
+            "403 extra",
+            Req::post(CHAT, r#"{"model":"anthropic/claude-x:online"}"#).bearer(TOKEN),
+        ),
+        ("200 models filtered", Req::get("/v1/models").bearer(TOKEN)),
+        (
+            "200 allowed model",
+            Req::post(CHAT, r#"{"model":"anthropic/claude-x"}"#).bearer(TOKEN),
+        ),
+        (
+            "200 allowed model again",
+            Req::post(CHAT, r#"{"model":"anthropic/claude-x"}"#).bearer(TOKEN),
+        ),
+        (
+            "429 rate limit",
+            Req::post(CHAT, r#"{"model":"anthropic/claude-x"}"#).bearer(TOKEN),
+        ),
+    ];
+    for (name, req) in policy_cases {
+        seen.push((name, vp.send(req).await.raw));
     }
 
     // Upstream 4xx with a body, passed through.
@@ -212,8 +270,31 @@ async fn the_key_leaks_nowhere() {
         .collect();
     for (name, raw) in &seen {
         assert!(!raw.is_empty(), "{name}: no response");
+        // A name that starts with a status must get it, so scenarios cannot drift.
+        if let Some(code) = name.split(' ').next().filter(|c| c.parse::<u16>().is_ok()) {
+            let line = String::from_utf8_lossy(raw);
+            let status = line.lines().next().unwrap_or("");
+            assert!(
+                status.split(' ').nth(1) == Some(code),
+                "{name}: got {status}"
+            );
+        }
     }
-    for up in [&up_ok, &up_429, &up_slow, &up_stall, &up_sse, &up_cut] {
+    let listed = String::from_utf8_lossy(
+        &seen
+            .iter()
+            .find(|(n, _)| *n == "200 models filtered")
+            .unwrap()
+            .1,
+    )
+    .into_owned();
+    assert!(
+        listed.contains("anthropic/claude-x") && !listed.contains("openai/gpt-5"),
+        "{listed}"
+    );
+    for up in [
+        &up_ok, &up_list, &up_429, &up_slow, &up_stall, &up_sse, &up_cut,
+    ] {
         let got = up.received();
         assert!(!got.is_empty());
         assert_eq!(
@@ -230,17 +311,21 @@ async fn the_key_leaks_nowhere() {
         );
     }
     let log = logs.text();
+    let json_lines = log
+        .lines()
+        .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+        .count();
+    let text_lines = log.lines().count() - json_lines;
     assert!(
-        log.lines().count() > 50,
-        "logs were not captured at trace level:\n{log}"
+        json_lines > 50 && text_lines > 50,
+        "logs were not captured at trace level in both formats ({text_lines} text, {json_lines} JSON):\n{log}"
     );
     for line in log.lines() {
         assert!(!leaks(line.as_bytes()), "log line leaks the key: {line}");
     }
     println!(
-        "{} scenarios, {} log lines, no leaks:\n{}",
+        "{} scenarios, {text_lines} text and {json_lines} JSON log lines, no leaks:\n{}",
         seen.len(),
-        log.lines().count(),
         statuses.join("\n")
     );
 }
