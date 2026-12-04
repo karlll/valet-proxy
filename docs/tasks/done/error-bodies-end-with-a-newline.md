@@ -3,8 +3,9 @@ id: "5621fb9b-350b-4737-8b83-dca90971466b"
 number: 23
 title: "Error bodies end with a newline"
 createdAt: "2026-12-04T21:57:08.359428Z"
-updatedAt: "2026-12-04T21:57:08.359428Z"
-assignees: []
+updatedAt: "2026-12-04T21:58:17.144685Z"
+assignees:
+- "Claude Code"
 categories:
 - "standalone"
 - "pipeline"
@@ -33,10 +34,10 @@ Every error body valet writes itself comes from one place: `impl IntoResponse fo
 
 ## Acceptance Criteria
 
-- [ ] A test: the raw bodies of a 401 `invalid_api_key`, a 403 `origin_not_allowed` and a 429 `rate_limit_exceeded` end in `}\n`, have a `Content-Length` equal to their length, and parse as JSON with the same `error` object as before.
-- [ ] Existing tests pass unchanged (they parse the JSON; none should need edits beyond exact-byte comparisons, if any).
-- [ ] `tests/no_key_leak.rs` passes.
-- [ ] Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
+- [x] A test: the raw bodies of a 401 `invalid_api_key`, a 403 `origin_not_allowed` and a 429 `rate_limit_exceeded` end in `}\n`, have a `Content-Length` equal to their length, and parse as JSON with the same `error` object as before.
+- [x] Existing tests pass unchanged (they parse the JSON; none should need edits beyond exact-byte comparisons, if any).
+- [x] `tests/no_key_leak.rs` passes.
+- [x] Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
 
 ## Examples
 
@@ -54,3 +55,9 @@ $ curl -s http://127.0.0.1:8080/v1/models
 {"error":{"message":"…","type":"authentication_error","code":"invalid_api_key"}}
 $ 
 ```
+
+## Implementation notes
+
+- `ApiError::into_response` (`src/error.rs`) serializes with `serde_json::to_vec`, pushes `\n`, and sets `Content-Type: application/json` itself (no longer `axum::Json`).
+- `tests/error_body.rs`: 401 `invalid_api_key`, 403 `origin_not_allowed`, 429 `rate_limit_exceeded` end in `}\n` with a matching `Content-Length` and the same one-key `error` object; an upstream 429 body passes unchanged. No existing test needed edits.
+- `docs/architecture.md` § 2 notes the newline.

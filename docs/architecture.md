@@ -68,6 +68,9 @@ never parsed, forwarded or logged. It changes no check and no status.
 Every response to an allowed origin, errors included, carries
 `Access-Control-Allow-Origin: <origin>`, `Vary: Origin` and `Access-Control-Expose-Headers`.
 
+valet's own error bodies (D21, `ApiError` in `src/error.rs`) end with a newline, so a shell
+prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unchanged.
+
 ## 3. Header handling
 
 **Outgoing to OpenRouter**, built from scratch rather than copied:

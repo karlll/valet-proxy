@@ -4,8 +4,8 @@
 //! Messages are fixed text or name configured values only; they never contain key
 //! material or request headers (S4).
 
-use axum::Json;
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -216,11 +216,15 @@ impl From<&crate::policy::Refusal> for ApiError {
     }
 }
 
+/// The body ends with a newline, so at a shell prompt the next prompt does not overwrite
+/// it (JSON parsers ignore the trailing whitespace).
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({
+        let mut body = serde_json::to_vec(&json!({
             "error": { "message": self.message, "type": self.kind, "code": self.code }
-        });
-        (self.status, Json(body)).into_response()
+        }))
+        .expect("a JSON value of strings serializes");
+        body.push(b'\n');
+        (self.status, [(CONTENT_TYPE, "application/json")], body).into_response()
     }
 }
