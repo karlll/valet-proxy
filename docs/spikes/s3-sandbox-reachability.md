@@ -1,7 +1,7 @@
 # Spike S3: reaching valet from Docker Desktop and Apple container
 
-*Date: 2026-12-05. Status: in progress (Docker half done; Apple container half waiting
-for Karl). Outline: [`../PLAN.md`](../PLAN.md), M3. Feeds: M3's listener scope (PRD F1,
+*Date: 2026-12-05. Status: done for Docker Desktop; the Apple container half was not
+run (Karl, 2026-12-05: skipped for now; the hand check below is kept for when it is). Outline: [`../PLAN.md`](../PLAN.md), M3. Feeds: M3's listener scope (PRD F1,
 F11, S8; D10 in [`../architecture.md`](../architecture.md)). Board: #24.*
 
 ## Question
@@ -71,7 +71,10 @@ the Mac's loopback. Every container on this Mac can reach valet that way, but ea
 needs a token, and containers are not browsers (no `Origin`), so a client for them is a
 local one (`origins = []`).
 
-## Hand check: Apple `container` (Karl)
+## Hand check: Apple `container` (not run)
+
+*Skipped on 2026-12-05 (Karl). Kept so it can be run as is when Apple container is
+taken up; questions 3 and 4 (Apple container) stay open until then.*
 
 Needs `container` installed (github.com/apple/container; macOS 26 or later) and
 `container system start` run once. If a flag below differs in your version,
@@ -99,7 +102,8 @@ Afterwards: stop valet, the fake upstream and `unix_http.py`; `rm -rf /tmp/s3soc
 
 ## Verdict
 
-*Pending the Apple container half.* What the Docker half already settles:
+Answered for Docker Desktop (questions 1, 2, 4); questions 3 and 4 for Apple container
+are open, since that half was not run.
 
 - **Docker Desktop needs no new listener.** The existing loopback listener serves it,
   with `host.docker.internal:<port>` added to `hosts`: a config line and a README
@@ -108,3 +112,7 @@ Afterwards: stop valet, the fake upstream and `unix_http.py`; `rm -rf /tmp/s3soc
   container differs, the socket listener has no user here and can leave M3's scope.
 - TLS is not needed for either: both are networks on this Mac (Docker's through
   loopback, Apple container's host-only bridge).
+- **Apple container is the only known reason for a further TCP listener** (on its
+  bridge address), and whether it needs one at all is open (C1b), as is whether that
+  address exists at login (C4). Until it is taken up, further listeners, TLS, the Unix
+  socket and `allow_any_interface` have no user.
