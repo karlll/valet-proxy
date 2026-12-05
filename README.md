@@ -14,8 +14,8 @@ It serves programs on the same machine and agents in a browser tab, such as
 > not, and `GET /v1/models`, with the Host, Origin, CORS and token checks, upstream time
 > limits and `valet token new`; per client: the origins its token may be used from, the
 > models and paid extras it may call (`/v1/models` shows only those), and a request
-> rate; an access log naming client and model, as text or JSON. Not yet: reloading
-> the config without a restart and service units (M3); listeners beyond loopback (M4);
+> rate; an access log naming client and model, as text or JSON; `kill -HUP <pid>`
+> reloads the config file and the key without a restart. Not yet: service units (M3); listeners beyond loopback (M4);
 > the macOS Keychain as key source (later). See
 > [`docs/PLAN.md`](docs/PLAN.md). Coming from M1? See [Upgrading from M1](#upgrading-from-m1).
 
@@ -54,7 +54,7 @@ New token for "waos". It is shown only once; valet stores only its hash.
 
     valet_5c0e…
 
-Add this to valet.toml and restart valet:
+Add this to valet.toml and restart valet (or send it SIGHUP):
 
 [[client]]
 name = "waos"
@@ -65,7 +65,7 @@ models = ["*"]                 # narrow it: e.g. ["anthropic/claude-haiku-*"]
 
 Give the `valet_…` token to the client and keep it somewhere safe: valet can't show it
 to you again. The command reads and writes no files. To revoke a token, delete its
-`[[client]]` block and restart valet.
+`[[client]]` block and restart valet, or reload it with `kill -HUP <pid>`.
 
 ### 4. Write the config
 

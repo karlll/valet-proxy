@@ -45,7 +45,11 @@ so a request sees one config from start to end, and a stream holds its `Live` un
 ends. `AppState::reload` swaps in a new `Live` and reconfigures the limiter in place
 (buckets kept by client name, capped at the new rate); the new `Live` keeps the running
 `[[listen]]` and `[log]`, which only a restart changes. The HTTP client and the
-timeouts are outside `Live` and never reload.
+timeouts are outside `Live` and never reload. The binary (`src/main.rs`) turns SIGHUP
+into the startup path — `config::load`, `key::load` — followed by `AppState::reload`;
+if loading fails, the running `Live` stays and the startup error text is logged at
+`error` (it names the file and the key, never key material). A task beside
+`axum::serve` waits for the signal and stops with the server.
 
 `pipeline::access_log`, the outermost layer, writes one line per request at `info`:
 method, path, origin, client, model, status, latency (S9). The client comes from a

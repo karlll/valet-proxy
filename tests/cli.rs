@@ -293,3 +293,233 @@ async fn text_log_format_writes_text_lines() {
     assert!(access.contains("model=\"test/model\""), "{access}");
     assert!(access.contains("status=200"), "{access}");
 }
+
+/// A running `valet` binary whose stderr is collected as it is written, for the
+/// SIGHUP tests (M3 T3).
+#[cfg(unix)]
+struct RunningValet {
+    child: std::process::Child,
+    addr: std::net::SocketAddr,
+    path: std::path::PathBuf,
+    dir: std::path::PathBuf,
+    base: String,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+    _up: common::FakeUpstream,
+}
+
+/// A config for the SIGHUP tests: `[[listen]]` on `listen`, `hosts` naming `host`.
+#[cfg(unix)]
+fn reload_config(
+    listen: std::net::SocketAddr,
+    host: std::net::SocketAddr,
+    base: &str,
+    clients: &[(&str, &str)],
+) -> String {
+    let mut text = format!(
+        r#"
+[[listen]]
+address = "{listen}"
+hosts = ["{host}"]
+
+[upstream]
+base_url = "{base}"
+key_env = "VALET_TEST_RELOAD_KEY"
+"#
+    );
+    for (name, sha) in clients {
+        text.push_str(&format!(
+            "\n[[client]]\nname = \"{name}\"\ntoken_sha256 = \"{sha}\"\nmodels = [\"*\"]\n"
+        ));
+    }
+    text
+}
+
+#[cfg(unix)]
+impl RunningValet {
+    /// Start `valet` on a config with two clients, `cli` (`TOKEN`) and `other`
+    /// (`BROWSER_TOKEN`), in front of a fake upstream; return once it answers.
+    async fn start(name: &str) -> Self {
+        let up = common::spawn_upstream(common::Reply::Json(200, r#"{"id":"x"}"#.into())).await;
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("valet-cli-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("valet.toml");
+        let base = up.base_url();
+        std::fs::write(
+            &path,
+            reload_config(
+                addr,
+                addr,
+                &base,
+                &[
+                    ("cli", common::TOKEN_SHA256),
+                    ("other", common::BROWSER_TOKEN_SHA256),
+                ],
+            ),
+        )
+        .unwrap();
+        let child = valet()
+            .arg("--config")
+            .arg(&path)
+            .env("VALET_TEST_RELOAD_KEY", common::TEST_KEY)
+            .env("RUST_LOG", "info")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut v = RunningValet {
+            child,
+            addr,
+            path,
+            dir,
+            base,
+            stderr: Default::default(),
+            _up: up,
+        };
+        let mut pipe = v.child.stderr.take().unwrap();
+        let sink = v.stderr.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match v.try_status(common::TOKEN).await {
+                Ok(_) => break,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("valet did not start: {e}\n{}", v.log()),
+            }
+        }
+        v
+    }
+
+    /// Write the config with `clients`, listening where valet started.
+    fn write_config(&self, clients: &[(&str, &str)]) {
+        self.write_config_listening(self.addr, clients);
+    }
+
+    fn write_config_listening(&self, listen: std::net::SocketAddr, clients: &[(&str, &str)]) {
+        let text = reload_config(listen, self.addr, &self.base, clients);
+        std::fs::write(&self.path, text).unwrap();
+    }
+
+    fn hup(&self) {
+        let status = Command::new("kill")
+            .args(["-HUP", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    async fn try_status(&self, token: &str) -> reqwest::Result<u16> {
+        let r = reqwest::Client::new()
+            .post(format!("http://{}/v1/chat/completions", self.addr))
+            .bearer_auth(token)
+            .body(common::BODY)
+            .send()
+            .await?;
+        Ok(r.status().as_u16())
+    }
+
+    async fn status(&self, token: &str) -> u16 {
+        self.try_status(token)
+            .await
+            .unwrap_or_else(|e| panic!("request failed: {e}\n{}", self.log()))
+    }
+
+    fn log(&self) -> String {
+        self.stderr.lock().unwrap().clone()
+    }
+
+    /// Wait up to 5 s for `needle` in the log.
+    async fn wait_log(&self, needle: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let log = self.log();
+            if log.contains(needle) {
+                return log;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {needle:?} in the log:\n{log}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RunningValet {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// F18, D36: SIGHUP re-reads the file; a removed client's token gets 401 within 5 s,
+/// the other client keeps working, and the process is the same one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sighup_reloads_the_config_file() {
+    let v = RunningValet::start("hup-ok").await;
+    assert_eq!(v.status(common::TOKEN).await, 200);
+    assert_eq!(v.status(common::BROWSER_TOKEN).await, 200);
+
+    v.write_config(&[("cli", common::TOKEN_SHA256)]);
+    v.hup();
+    let log = v.wait_log("config reloaded").await;
+    assert_eq!(v.status(common::BROWSER_TOKEN).await, 401, "{log}");
+    assert_eq!(v.status(common::TOKEN).await, 200, "{log}");
+    assert!(!log.contains("needs a restart"), "{log}");
+}
+
+/// D36: a reload that fails validation keeps the running config and logs the key that
+/// is wrong; valet keeps serving both clients.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sighup_with_an_invalid_file_keeps_serving() {
+    let v = RunningValet::start("hup-bad").await;
+    v.write_config(&[("cli", common::TOKEN_SHA256), ("other", "not-a-hash")]);
+    v.hup();
+    let log = v.wait_log("reload failed").await;
+    let line = log.lines().find(|l| l.contains("reload failed")).unwrap();
+    assert!(line.contains("client[1].token_sha256"), "{line}");
+    assert!(!log.contains("config reloaded"), "{log}");
+    assert_eq!(v.status(common::TOKEN).await, 200, "{log}");
+    assert_eq!(v.status(common::BROWSER_TOKEN).await, 200, "{log}");
+    assert!(!log.contains(common::TEST_KEY), "key in the log:\n{log}");
+}
+
+/// D36: a `[[listen]]` change is reported as needing a restart; the old listener keeps
+/// serving and the rest of the file still reloads.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sighup_with_a_listen_change_warns_and_keeps_the_listener() {
+    let v = RunningValet::start("hup-listen").await;
+    let other = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    v.write_config_listening(other, &[("cli", common::TOKEN_SHA256)]);
+    v.hup();
+    let log = v.wait_log("needs a restart").await;
+    let line = log.lines().find(|l| l.contains("needs a restart")).unwrap();
+    assert!(line.contains("[[listen]]"), "{line}");
+    assert!(log.contains("config reloaded"), "{log}");
+    assert_eq!(v.status(common::TOKEN).await, 200, "{log}");
+    assert_eq!(v.status(common::BROWSER_TOKEN).await, 401, "{log}");
+}

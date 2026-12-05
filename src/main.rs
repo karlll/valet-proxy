@@ -81,7 +81,7 @@ fn token_new(name: &str) {
     let quoted = toml::Value::String(name.to_owned()).to_string();
     println!(
         "New token for {quoted}. It is shown only once; valet stores only its hash.\n\n    \
-         {token}\n\nAdd this to valet.toml and restart valet:\n\n{}",
+         {token}\n\nAdd this to valet.toml and restart valet (or send it SIGHUP):\n\n{}",
         token::client_block(name, &token).trim_end()
     );
 }
@@ -127,11 +127,81 @@ async fn run() -> Result<(), String> {
         origins = config.cors.origins.len(),
         "valet listening",
     );
-    let app = valet_proxy::app(AppState::new(config, key));
-    axum::serve(listener, app)
+    let state = AppState::new(config, key);
+    // Installed before serving, so a SIGHUP from now on reloads instead of ending valet.
+    let reloads = spawn_reload_on_sighup(path, state.clone())?;
+    let app = valet_proxy::app(state);
+    let served = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .map_err(|e| format!("server error: {e}"))
+        .map_err(|e| format!("server error: {e}"));
+    // The reload task stops with the server.
+    if let Some(task) = reloads {
+        task.abort();
+    }
+    served
+}
+
+/// On SIGHUP, load the config file and the key as at startup and swap them in (F18,
+/// D36). A failed load changes nothing; its error is the startup error text, which
+/// names the file and the key but never holds key material (S1).
+#[cfg(unix)]
+fn spawn_reload_on_sighup(
+    path: PathBuf,
+    state: AppState,
+) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hups =
+        signal(SignalKind::hangup()).map_err(|e| format!("cannot listen for SIGHUP: {e}"))?;
+    Ok(Some(tokio::spawn(async move {
+        while hups.recv().await.is_some() {
+            reload(&path, &state);
+        }
+    })))
+}
+
+#[cfg(not(unix))]
+fn spawn_reload_on_sighup(
+    _path: PathBuf,
+    _state: AppState,
+) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn reload(path: &std::path::Path, state: &AppState) {
+    let loaded = config::load(path)
+        .map_err(|e| e.to_string())
+        .and_then(|config| {
+            let key = key::load(&config.upstream).map_err(|e| e.to_string())?;
+            Ok((config, key))
+        });
+    match loaded {
+        Ok((config, key)) => {
+            let origins = config.cors.origins.len();
+            let reloaded = state.reload(config, key);
+            tracing::info!(
+                config = %path.display(),
+                clients = reloaded.clients,
+                origins,
+                "config reloaded",
+            );
+            for table in reloaded.needs_restart {
+                let shown = if table == "listen" {
+                    "[[listen]]"
+                } else {
+                    "[log]"
+                };
+                tracing::warn!(
+                    table,
+                    "a change to {shown} needs a restart; the running one stays",
+                );
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "reload failed; keeping the running config");
+        }
+    }
 }
 
 /// Resolve on Ctrl-C or SIGTERM.

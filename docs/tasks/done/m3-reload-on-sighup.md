@@ -3,8 +3,9 @@ id: "967a0fbf-69cc-4fbc-a14e-5e9d386a9a0c"
 number: 27
 title: "M3: Reload on SIGHUP"
 createdAt: "2026-12-05T09:56:56.791776Z"
-updatedAt: "2026-12-05T09:56:56.791776Z"
-assignees: []
+updatedAt: "2026-12-05T10:06:18.459972Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "cli"
@@ -31,11 +32,19 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 ## Acceptance Criteria
 
-- [ ] `tests/cli.rs` (unix): start `valet` on a config with two clients; remove one from
+- [x] `tests/cli.rs` (unix): start `valet` on a config with two clients; remove one from
   the file; `kill -HUP <pid>`; within 5 s its token gets 401 and the other's still 200;
   the log has `config reloaded`.
-- [ ] Same setup, the file made invalid, SIGHUP: valet keeps serving with the old
+- [x] Same setup, the file made invalid, SIGHUP: valet keeps serving with the old
   config, and the log has `reload failed` naming the key that is wrong.
-- [ ] A `[[listen]]` change on reload logs a `needs a restart` warning and the old
+- [x] A `[[listen]]` change on reload logs a `needs a restart` warning and the old
   listener keeps serving.
-- [ ] Standard gates pass.
+- [x] Standard gates pass.
+
+## Implementation notes
+
+- `src/main.rs`: `spawn_reload_on_sighup` installs the SIGHUP stream before `axum::serve` (so a SIGHUP after startup never terminates valet) and spawns a task that runs `reload` per signal; the task is aborted when the server returns. Non-unix: no task.
+- `reload` logs `info "config reloaded"` (config, clients, origins), one `warn "a change to [[listen]]/[log] needs a restart; the running one stays"` per `needs_restart` entry, or `error "reload failed; keeping the running config"` with the startup error text (file and key name, no key material).
+- `tests/cli.rs`: `RunningValet` (real binary, stderr collected live, `kill -HUP`); tests `sighup_reloads_the_config_file`, `sighup_with_an_invalid_file_keeps_serving` (also asserts the test key is not in the log), `sighup_with_a_listen_change_warns_and_keeps_the_listener`.
+- Docs: README status line and revoke step mention `kill -HUP`; `valet token new` says "restart valet (or send it SIGHUP)"; architecture § 1 describes the signal path. The README reload section is T6 (#30).
+- All four gates pass.
