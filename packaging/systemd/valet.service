@@ -1,0 +1,14 @@
+# valet as a systemd user unit (D37). Install: see "Run as a service" in README.md.
+# %h is your home directory; change the two paths if valet or the config live elsewhere.
+# The config should read the key from key_file: a user unit does not get your shell's
+# environment variables.
+[Unit]
+Description=valet: OpenRouter proxy that keeps the key from agents
+
+[Service]
+ExecStart=%h/.cargo/bin/valet --config %h/.config/valet/valet.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

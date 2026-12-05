@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  valet as a launchd user agent (D37). Install: see "Run as a service" in README.md.
+  Replace YOU with your user name in the three paths below (launchd does not expand ~).
+  The config should read the key from key_file: a launchd agent does not get your
+  shell's environment variables.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.valet</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/.cargo/bin/valet</string>
+    <string>--config</string><string>/Users/YOU/.config/valet/valet.toml</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/valet.log</string>
+</dict>
+</plist>

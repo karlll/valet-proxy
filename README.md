@@ -156,6 +156,8 @@ limit remains the backstop.
 target/release/valet                       # or: valet --config <path>
 ```
 
+To keep it running in the background, see [Run as a service](#run-as-a-service).
+
 valet logs one line per request to stderr: method, path, origin, client, model, status,
 latency. The model is the one the request asked for (refused ones too), or `-` when there
 is none. It never logs tokens, the key, or request and response bodies. `RUST_LOG=debug`
@@ -275,6 +277,80 @@ stream that stops without its final event (or a body cut short), and valet logs
 `upstream stream idle; cut`. OpenRouter's keep-alive comments count as activity, so a
 slow model that is still thinking is not cut. The limits are fixed for now.
 
+## Run as a service
+
+valet can run in the background, started at login and restarted if it stops: a launchd
+user agent on macOS, a systemd user unit on Linux. Both files are in
+[`packaging/`](packaging/); there is no installer, the steps below are all of it.
+
+A service doesn't get your shell's environment variables, so give valet the key from a
+file: `key_file` in `[upstream]` (step 2 of the quick start), not `key_env`. Install
+valet to a fixed path first:
+
+```sh
+cargo install --path .        # → ~/.cargo/bin/valet
+```
+
+### macOS (launchd)
+
+The agent is labelled `local.valet`. launchd doesn't expand `~`, so the plist names
+`/Users/YOU/…`; the `sed` fills in your user name.
+
+```sh
+# Install and start (it also starts at every login)
+sed "s|/Users/YOU|$HOME|g" packaging/launchd/local.valet.plist \
+  > ~/Library/LaunchAgents/local.valet.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.valet.plist
+
+# Check it: the log, and launchd's view (state, pid, last exit code)
+tail -f ~/Library/Logs/valet.log
+launchctl print gui/$(id -u)/local.valet | grep -E 'state|pid|last exit'
+
+# Reload the config and key after editing valet.toml or the key file
+launchctl kill SIGHUP gui/$(id -u)/local.valet
+
+# Restart (needed for a [[listen]] or [log] change, or a new valet binary)
+launchctl kickstart -k gui/$(id -u)/local.valet
+
+# Stop and remove
+launchctl bootout gui/$(id -u)/local.valet
+rm ~/Library/LaunchAgents/local.valet.plist
+```
+
+The agent has `KeepAlive`, so launchd starts valet again whenever it exits; to stop
+it, `bootout` it, don't `kill` it. The log file grows without limit; empty it with
+`: > ~/Library/Logs/valet.log` when you like.
+
+### Linux (systemd)
+
+A user unit, run as you. `%h` in the unit is your home directory.
+
+```sh
+# Install and start (it also starts at every login)
+mkdir -p ~/.config/systemd/user
+cp packaging/systemd/valet.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now valet
+
+# Check it
+systemctl --user status valet
+journalctl --user -u valet -f
+
+# Reload the config and key (sends SIGHUP)
+systemctl --user reload valet
+
+# Restart (needed for a [[listen]] or [log] change, or a new valet binary)
+systemctl --user restart valet
+
+# Stop and remove
+systemctl --user disable --now valet
+rm ~/.config/systemd/user/valet.service
+systemctl --user daemon-reload
+```
+
+A user unit runs while you are logged in. To keep it running without a login session,
+`loginctl enable-linger $USER`.
+
 ## Upgrading from M1
 
 - Every `[[client]]` needs `models`. valet doesn't start without it and says what to
@@ -310,6 +386,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 
 | What the client sees | Likely cause |
 |---|---|
+| Nothing answers on valet's port, valet run as a service | valet didn't start: its log (`~/Library/Logs/valet.log`, or `journalctl --user -u valet`) has the `valet: …` startup error, such as a config key that is wrong or a key file it can't read. `launchctl print gui/$(id -u)/local.valet` shows the last exit code |
 | Network error from a browser page, nothing in valet's log | Loopback network permission blocked, or the prompt is still open |
 | Network error from a browser page, `refused: preflight` in valet's log | The page sent a header not in `[cors].allow_headers` (the log names it) |
 | Network error, `refused: Origin not allowed` in valet's log | The page's origin isn't in `[cors].origins`, exactly as written (scheme, host, port, no trailing slash) |

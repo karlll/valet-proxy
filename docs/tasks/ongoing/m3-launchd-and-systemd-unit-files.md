@@ -3,8 +3,9 @@ id: "bf21d113-78e8-414b-a462-3f86fb669ec1"
 number: 28
 title: "M3: launchd and systemd unit files"
 createdAt: "2026-12-05T09:56:56.884863Z"
-updatedAt: "2026-12-05T09:56:56.884863Z"
-assignees: []
+updatedAt: "2026-12-05T10:09:27.022892Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "packaging"
@@ -36,11 +37,11 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 ## Acceptance Criteria
 
-- [ ] `tests/packaging.rs` passes.
-- [ ] The systemd unit passes `systemd-analyze verify`, run in an Ubuntu container (plan choice 6); the command and its output go in the implementation notes.
+- [x] `tests/packaging.rs` passes.
+- [x] The systemd unit passes `systemd-analyze verify`, run in an Ubuntu container (plan choice 6); the command and its output go in the implementation notes.
 - [ ] Hand check by Karl: the launchd agent installed by the README's steps starts at
   login (or `launchctl bootstrap`), serves a call, reloads on `launchctl kill SIGHUP`.
-- [ ] Standard gates pass.
+- [x] Standard gates pass.
 
 ## Examples
 
@@ -74,3 +75,18 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 ```
+
+## Implementation notes
+
+- `packaging/launchd/local.valet.plist`: as in Examples, with a comment saying to replace `YOU` and to use `key_file`. `packaging/systemd/valet.service`: as in Examples, with the same comment.
+- `tests/packaging.rs`: `plist_passes_plutil_lint` (macOS), `plist_runs_valet_with_a_config`, `systemd_unit_runs_valet_with_a_config`, `systemd_unit_reloads_with_sighup`, `systemd_unit_is_a_user_unit`.
+- README: new "Run as a service" (cargo install, key_file, launchd and systemd: install, check, reload, restart, stop and remove; `KeepAlive` means bootout not kill; linger), a pointer from quick start step 5, and a troubleshooting row for a service that does not start. The README's `sed "s|/Users/YOU|$HOME|g"` output passes `plutil -lint`.
+- `systemd-analyze verify` (plan choice 6), in `ubuntu:24.04` with `apt-get install systemd` (systemd 255.4-1ubuntu8.19), a stub executable at `/root/.cargo/bin/valet`, `XDG_RUNTIME_DIR=/run/user/0`:
+
+  ```
+  $ systemd-analyze verify --user /units/valet.service
+  Failed to connect to system bus: No such file or directory
+  exit=0
+  ```
+  The bus line is the container having no systemd running; there are no warnings about the unit. Negative controls: with the binary removed it fails (`Command /root/.cargo/bin/valet is not executable`, exit 1); a misspelled `ExecRelaod` is reported (`Unknown key name 'ExecRelaod'`) but exits 0, so the clean output above is what counts, and `systemd_unit_reloads_with_sighup` guards that directive.
+- Not done here: the hand check (Karl).
