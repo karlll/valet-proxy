@@ -143,7 +143,7 @@ socket. The Apple container half was not run (Karl: skipped for now); it is the 
 known case for a further listener and starts M4 when taken up. Report:
 [`spikes/s3-sandbox-reachability.md`](spikes/s3-sandbox-reachability.md).
 
-## M3: running valet day to day
+## M3: running valet day to day — done 2026-12-05
 
 **Goal.** valet runs as a service, serves Docker Desktop containers, and picks up client
 changes without a restart.

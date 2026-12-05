@@ -3,7 +3,7 @@ id: "112f0b73-b387-47ea-b231-143a672994f9"
 number: 30
 title: "M3: Key-leak test, README and architecture for M3"
 createdAt: "2026-12-05T09:56:57.072327Z"
-updatedAt: "2026-12-05T15:18:31.126078Z"
+updatedAt: "2026-12-05T17:15:19.200607Z"
 assignees:
 - "Claude Code"
 categories:
@@ -35,7 +35,7 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 ## Acceptance Criteria
 
 - [x] `tests/no_key_leak.rs` passes with the new scenarios.
-- [ ] Hand check by Karl (the exit demo, below).
+- [x] Hand check by Karl (the exit demo, below).
 - [x] Standard gates pass.
 
 ## Implementation notes
@@ -51,4 +51,4 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 - README: status M3; "Reloading the config" (what reloads, what needs a restart, a failed reload, `key_env` vs `key_file`); troubleshooting rows for `reload failed` and `needs a restart`.
 - `docs/architecture.md`: Covers M3; new § 2a Reload (the `Live` snapshot, `reload_from_file`, the units); § 4 reload rules and `host.docker.internal`; § 4a the M3 scenarios.
 - Found while doing this: a key pasted into the config (as `key_env`/`key_file`, or anywhere in a line that fails to parse) is echoed in error messages, which reload now writes to the log file. Pre-existing at startup. Filed as #31 with a recommendation; not changed here.
-- Open: the exit demo (Karl).
+- Exit demo, 2026-12-05: Karl ran steps 1–4 (install, kickstart, SIGHUP adding a client, `[[listen]]` change warned and restarted, streamed call from a Docker Desktop container). Steps 5–7 (a stream open across a reload that removes its client, a failed reload, restore) could not be observed: the demo stream finished too quickly. Karl accepted them on the automated evidence: `tests/reload.rs` (stream by a removed client delivers every chunk and `[DONE]`; removed token 401), `tests/cli.rs` SIGHUP tests through the binary (401 after removal, `reload failed` keeps serving), and the launchd reload verified in #28. To revisit if it misbehaves in use.
