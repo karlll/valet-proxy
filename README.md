@@ -29,16 +29,23 @@ file.
 
 ### 1. Install
 
-valet is the crate `valet-proxy`; the binary it installs is `valet`.
+valet is the crate [`valet-proxy`](https://crates.io/crates/valet-proxy) on crates.io;
+the binary it installs is `valet`. It runs on macOS and Linux; Windows is not
+supported. It needs Rust 1.85 or newer ([rustup](https://rustup.rs)).
 
 ```sh
-cargo install valet-proxy                                       # once it is on crates.io
-cargo install --git https://github.com/karlll/valet-proxy      # from the repository
-cargo install --path .                                          # from a checkout
+cargo install valet-proxy
+valet --version
 ```
 
-Each puts `valet` in `~/.cargo/bin`. To build without installing,
-`cargo build --release` gives `target/release/valet`.
+This puts `valet` in `~/.cargo/bin`. To upgrade, run `cargo install valet-proxy` again:
+it replaces `valet` when crates.io has a newer version. A running valet keeps the old
+binary until you restart it.
+
+To run unreleased code from the repository instead,
+`cargo install --git https://github.com/karlll/valet-proxy`, or `cargo install --path .`
+in a checkout. To build without installing, `cargo build --release` gives
+`target/release/valet`.
 
 ### 2. Give valet the OpenRouter key
 
@@ -52,7 +59,7 @@ chmod 600 ~/.config/valet/openrouter.key
 ```
 
 Consider setting a credit limit on this key in OpenRouter's dashboard. valet has no
-spending limits of its own yet, and the limit caps what any token can spend.
+spending limits of its own, and the limit caps what any token can spend.
 
 ### 3. Make a proxy token
 
@@ -205,7 +212,7 @@ fetch -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/j
 
 ### From a Docker Desktop container
 
-Docker Desktop forwards `host.docker.internal` to your Mac's `127.0.0.1`, so a container
+Docker Desktop forwards `host.docker.internal` to the host's `127.0.0.1`, so a container
 reaches the listener valet already has. valet answers that name with 421 until you add
 it to the accepted `Host` values, with the same port, and restart valet:
 
@@ -232,13 +239,20 @@ curl -N http://host.docker.internal:8080/v1/chat/completions \
 An OpenAI SDK in the container takes `http://host.docker.internal:8080/v1` as its base
 URL.
 
-- Not `127.0.0.1`: inside a container that is the container itself, not your Mac.
+- Not `127.0.0.1`: inside a container that is the container itself, not the host.
 - Not a Unix socket mounted into the container: Docker Desktop shares the socket file,
-  but a connection through it doesn't reach the Mac.
-- Every container on this Mac can then reach valet, but each still needs a token. Give
+  but a connection through it doesn't reach the host.
+- Every container on this machine can then reach valet, but each still needs a token. Give
   containers their own client, so you can revoke it without touching the others.
   `.internal` names are private, so listing this one doesn't let a public web page reach
   valet.
+
+This is tested with Docker Desktop on macOS. Docker Engine on Linux, without Docker
+Desktop, doesn't forward `host.docker.internal` to the host's `127.0.0.1`, so the setup
+above doesn't work there. A container started with `--network host` shares the host's
+network instead, and reaches valet at `http://127.0.0.1:8080` like a local program, with
+no change to `hosts`. That container can then reach every service on the host's
+loopback, not only valet.
 
 ### The endpoints
 
@@ -421,6 +435,9 @@ A page served from a loopback origin itself, such as the waos dev server on
 | 401 `invalid_api_key` | Wrong or missing token, or its hash isn't in the config |
 | 403 `model_not_allowed` | The request names no model, or a model (in `model` or `models`) outside the client's `models` |
 | 403 `extra_not_allowed` | A suffix, plugin, tool type or `web_search_options` the client's `extras` don't allow; the message names the entry to add |
+| 404 `not_found` | The path is not one of [the endpoints](#the-endpoints); an SDK's base URL must end in `/v1` |
+| 400 `invalid_json` | A POST body that isn't a JSON object |
+| 413 `body_too_large` | The request body is over 4 MiB, for example large images sent inline |
 | 400 `invalid_request` | `model`, `models`, `plugins` or `tools` has the wrong JSON shape |
 | 403 `origin_not_allowed`, `refused: origin not allowed for client` in valet's log | The token is valid but not from here: a browser page's origin isn't in that client's `origins`, or a local program used a browser client's token (or the reverse). The log names the client and origin |
 | 429 `rate_limit_exceeded` | The client used up its `requests_per_minute`; wait `retry-after` seconds, or raise the limit |
