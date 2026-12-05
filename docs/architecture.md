@@ -163,7 +163,9 @@ and an idle cut included; from M2 the client-origin, model and extra 403s, the p
 429, a filtered `/v1/models` and its 502 `upstream_invalid_response`; from M3 a call
 through `Host: host.docker.internal:<port>`, a reload to another key and reloads that
 fail on the key or the config) and every `trace`-level log line for it, written in both
-log formats.
+log formats. The config can hold a key by mistake, and error messages quote config
+text: those messages pass through `key::redact_keys`, and a `key_env` or `key_file`
+that is itself a key is refused without being repeated (D39).
 
 ## 5. Decisions
 
@@ -207,3 +209,4 @@ log formats.
 | D36 | SIGHUP reload (F18) | On SIGHUP valet re-reads the config and the key. Clients, `[cors]` and `[upstream]` (key included) take effect for new requests; a removed client's token gets 401 at once, and its streams already open run to the end. `[[listen]]` and `[log]` are not reloaded: a change to them is logged at `warn` as needing a restart. A config or key that fails to load or validate leaves the running one in place, logged at `error`. Rate-limit buckets carry over by client name, capped at the new rate. (2026-12-05, Karl) | Cutting a removed client's open streams; refusing to keep running on a bad reload; reloading listeners too |
 | D37 | Service units | A launchd plist and a systemd unit ship as files in the repo, with README steps to install them; no `valet service install` command. (2026-12-05, Karl) | An installer subcommand that writes into `~/Library/LaunchAgents` or the systemd directories |
 | D38 | Docker Desktop | Containers reach valet's loopback listener through `host.docker.internal` (spike S3). The name is not a default `hosts` entry: the README shows how to add `host.docker.internal:<port>`. (2026-12-05, Karl) | Accepting `host.docker.internal` by default; a separate listener for containers |
+| D39 | A key pasted into the config (#31) | Error messages that repeat config text never show a key-like token: one starting `sk-`, at least 24 characters of letters, digits, `-` and `_`. `key_env` or `key_file` set to such a value is refused with "looks like the key itself" and what belongs there; anywhere else (a TOML parse snippet, a value quoted by validation, a name or path) the token is replaced by `<looks like a key; not shown>` (`key::redact_keys`). Applies at startup and on reload, which writes these errors to the log. (2026-12-05, Karl) | Dropping the source snippet from every TOML error; leaving it as a user error outside S1 |

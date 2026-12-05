@@ -352,6 +352,28 @@ async fn the_key_leaks_nowhere() {
     )
     .unwrap();
     failed.push(("invalid config", invalid, "client[0].token_sha256"));
+    // #31: the key pasted into the config itself, as `key_env` and unquoted.
+    for (name, line, expected) in [
+        (
+            "key as key_env",
+            format!("key_env = {TEST_KEY:?}"),
+            "looks like the key itself",
+        ),
+        (
+            "key unquoted",
+            format!("key_env = {TEST_KEY}"),
+            "string values must be quoted",
+        ),
+    ] {
+        let path = dir.join(format!("{}.toml", name.replace(' ', "-")));
+        let text = ConfigBuilder {
+            key: line,
+            ..reload_builder.clone()
+        }
+        .text(vr.addr);
+        std::fs::write(&path, text).unwrap();
+        failed.push((name, path, expected));
+    }
     for (name, path, expected) in &failed {
         let err = vr
             .state

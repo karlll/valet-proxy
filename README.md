@@ -420,6 +420,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 
 | What the client sees | Likely cause |
 |---|---|
+| `upstream.key_env looks like the key itself` (or `key_file`), or `<looks like a key; not shown>` in an error | The key was pasted into `valet.toml`. Put the key in a file or an environment variable and name that in the config (step 2); valet never repeats the key in a message |
 | `reload failed; keeping the running config` in valet's log | The edited config or key file doesn't load; the line names the file and the setting. valet still serves with the config it had. Fix the file and reload again |
 | `a change to [[listen]] needs a restart` (or `[log]`) in valet's log | Those tables don't reload; the rest of the file did. Restart valet for them to take effect |
 | Nothing answers on valet's port, valet run as a service | valet didn't start: its log (`~/Library/Logs/valet.log`, or `journalctl --user -u valet`) has the `valet: …` startup error, such as a config key that is wrong or a key file it can't read. `launchctl print gui/$(id -u)/local.valet` shows the last exit code |

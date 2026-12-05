@@ -1,5 +1,9 @@
 //! The OpenRouter key: loaded once from the one source the config names (D13), held in
 //! a type that cannot be printed (S1), and never part of an error message (S4).
+//!
+//! The config itself can hold a key by mistake (pasted as `key_env`, or anywhere in a
+//! line), and error messages repeat config text. So any message that does,
+//! here and in `config`, passes through [`redact_keys`] first.
 
 use std::path::{Path, PathBuf};
 
@@ -13,26 +17,86 @@ use crate::config::Upstream;
 /// drop (`secrecy`). The only way out is [`UpstreamKey::bearer`].
 pub struct UpstreamKey(SecretString);
 
-/// Why the key could not be loaded. Messages name the source, never the key.
+/// Why the key could not be loaded. Messages name the source, never the key, and show
+/// configured names and paths through [`redact_keys`].
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
-    #[error("environment variable {name} (upstream.key_env) is not set")]
+    /// `key_env` or `key_file` is set to what looks like the key itself.
+    #[error("{setting} looks like the key itself; set it to {wanted} that holds the key")]
+    LooksLikeKey {
+        setting: &'static str,
+        wanted: &'static str,
+    },
+    #[error(
+        "environment variable {} (upstream.key_env) is not set",
+        redact_keys(name)
+    )]
     EnvUnset { name: String },
-    #[error("environment variable {name} (upstream.key_env) is not valid UTF-8")]
+    #[error(
+        "environment variable {} (upstream.key_env) is not valid UTF-8",
+        redact_keys(name)
+    )]
     EnvNotUnicode { name: String },
-    #[error("cannot read key file {path} (upstream.key_file): {source}")]
+    #[error("cannot read key file {} (upstream.key_file): {source}", shown(path))]
     FileRead {
         path: PathBuf,
         source: std::io::Error,
     },
     #[error(
-        "key file {path} (upstream.key_file) has mode {mode:04o}; it must not be readable by group or others (chmod 600)"
+        "key file {} (upstream.key_file) has mode {mode:04o}; it must not be readable by group or others (chmod 600)",
+        shown(path)
     )]
     Permissions { path: PathBuf, mode: u32 },
-    #[error("the key from {source_name} is empty")]
+    #[error("the key from {} is empty", redact_keys(source_name))]
     Empty { source_name: String },
-    #[error("the key from {source_name} contains characters that cannot be sent in an HTTP header")]
+    #[error(
+        "the key from {} contains characters that cannot be sent in an HTTP header",
+        redact_keys(source_name)
+    )]
     NotHeaderSafe { source_name: String },
+}
+
+/// What replaces a key-like token in a message.
+pub const REDACTED: &str = "<looks like a key; not shown>";
+
+/// A key-like token: it starts with `sk-` (OpenRouter's `sk-or-v1-…`, and other
+/// providers' keys) and is at least this long. Shorter ones, such as a file named
+/// `sk-or.key`, are left alone.
+const KEY_MIN_LEN: usize = 24;
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// Whether `value` as a whole is a key-like token (after trimming spaces).
+pub fn looks_like_key(value: &str) -> bool {
+    let v = value.trim();
+    v.starts_with("sk-") && v.len() >= KEY_MIN_LEN && v.chars().all(is_token_char)
+}
+
+/// `text` with every key-like token (a run of letters, digits, `-` and `_` that
+/// [`looks_like_key`]) replaced by [`REDACTED`]. For messages that repeat config text.
+pub fn redact_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_token_char) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c: char| !is_token_char(c)).unwrap_or(rest.len());
+        let token = &rest[..end];
+        out.push_str(if looks_like_key(token) {
+            REDACTED
+        } else {
+            token
+        });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn shown(path: &Path) -> String {
+    redact_keys(&path.display().to_string())
 }
 
 impl UpstreamKey {
@@ -88,6 +152,16 @@ pub fn load_with_env(
     getenv: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> Result<UpstreamKey, KeyError> {
     match (&upstream.key_env, &upstream.key_file) {
+        (Some(name), _) if looks_like_key(name) => Err(KeyError::LooksLikeKey {
+            setting: "upstream.key_env",
+            wanted: "the name of the environment variable",
+        }),
+        (None, Some(path)) if path.to_str().is_some_and(looks_like_key) => {
+            Err(KeyError::LooksLikeKey {
+                setting: "upstream.key_file",
+                wanted: "the path of a file",
+            })
+        }
         (Some(name), _) => {
             let raw = getenv(name).map_err(|e| match e {
                 std::env::VarError::NotPresent => KeyError::EnvUnset { name: name.clone() },
@@ -276,6 +350,75 @@ mod tests {
         let err = load(&upstream_file(&path)).err().unwrap();
         assert!(matches!(err, KeyError::FileRead { .. }), "{err:?}");
         assert!(err.to_string().contains(&path.display().to_string()));
+    }
+
+    /// #31: a key pasted where its name or path belongs is refused without being
+    /// repeated, and the message says what to put there.
+    #[test]
+    fn a_key_given_as_key_env_or_key_file_is_not_repeated() {
+        let err = load_with_env(&upstream_env(KEY), |_| Ok("unused".into()))
+            .err()
+            .unwrap();
+        assert!(matches!(err, KeyError::LooksLikeKey { .. }), "{err:?}");
+        assert!(err.to_string().contains("upstream.key_env"), "{err}");
+        assert!(err.to_string().contains("environment variable"), "{err}");
+        assert_no_key(&err);
+
+        let err = load(&upstream_file(Path::new(KEY))).err().unwrap();
+        assert!(matches!(err, KeyError::LooksLikeKey { .. }), "{err:?}");
+        assert!(err.to_string().contains("upstream.key_file"), "{err}");
+        assert_no_key(&err);
+    }
+
+    /// A name or path with a key inside it (not the whole value) still loads normally,
+    /// and its errors show it redacted.
+    #[test]
+    fn a_key_inside_a_name_or_path_is_redacted() {
+        let err = load_with_env(&upstream_env(&format!("X {KEY}")), |_| {
+            Err(VarError::NotPresent)
+        })
+        .err()
+        .unwrap();
+        assert!(matches!(err, KeyError::EnvUnset { .. }), "{err:?}");
+        assert!(err.to_string().contains(REDACTED), "{err}");
+        assert!(!err.to_string().contains("TESTKEY"), "{err}");
+
+        let path = PathBuf::from(format!("/nonexistent/{KEY}/key"));
+        let err = load(&upstream_file(&path)).err().unwrap();
+        assert!(matches!(err, KeyError::FileRead { .. }), "{err:?}");
+        assert!(err.to_string().contains("/nonexistent/"), "{err}");
+        assert!(!err.to_string().contains("TESTKEY"), "{err}");
+    }
+
+    #[test]
+    fn looks_like_key_and_redact_keys() {
+        assert!(looks_like_key(KEY));
+        assert!(looks_like_key(&format!("  {KEY}\n")));
+        assert!(!looks_like_key("OPENROUTER_API_KEY"));
+        assert!(!looks_like_key("sk-or.key"));
+        assert!(!looks_like_key("sk-short"));
+        assert!(!looks_like_key("/home/me/.config/valet/openrouter.key"));
+        assert!(!looks_like_key(&format!("disk-{KEY}")));
+
+        assert_eq!(
+            redact_keys(&format!("5 | key_env = {KEY}\n  |           ^^^")),
+            format!("5 | key_env = {REDACTED}\n  |           ^^^")
+        );
+        assert_eq!(
+            redact_keys(&format!("key = \"{KEY}\", other = \"x\"")),
+            format!("key = \"{REDACTED}\", other = \"x\"")
+        );
+        // Not at a token start: part of a longer word, left as it is.
+        assert_eq!(
+            redact_keys("disk-or-v1-0123456789abcdefgh"),
+            "disk-or-v1-0123456789abcdefgh"
+        );
+        assert_eq!(
+            redact_keys("no keys here: sk-or.key"),
+            "no keys here: sk-or.key"
+        );
+        assert_eq!(redact_keys(""), "");
+        assert_eq!(redact_keys("é sk-€"), "é sk-€");
     }
 
     #[test]

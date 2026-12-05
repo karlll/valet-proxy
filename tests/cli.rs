@@ -101,6 +101,42 @@ models = ["*"]
     );
 }
 
+/// #31: a key pasted as `key_env` stops startup without being repeated on stderr.
+#[test]
+fn a_key_given_as_key_env_is_not_printed() {
+    let dir = std::env::temp_dir().join(format!("valet-cli-pasted-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("valet.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+[[listen]]
+address = "127.0.0.1:8080"
+hosts = ["127.0.0.1:8080"]
+
+[upstream]
+key_env = "{key}"
+
+[[client]]
+name = "cli"
+token_sha256 = "{sha}"
+models = ["*"]
+"#,
+            key = common::TEST_KEY,
+            sha = common::TOKEN_SHA256,
+        ),
+    )
+    .unwrap();
+    let out = valet().arg("--config").arg(&path).output().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("upstream.key_env"), "{stderr}");
+    assert!(stderr.contains("looks like the key itself"), "{stderr}");
+    assert!(!stderr.contains("VALETTESTKEY"), "{stderr}");
+}
+
 /// A config that is valid without any `[[client]]`, so the printed block completes it.
 const CONFIG_WITHOUT_CLIENTS: &str = r#"
 [[listen]]

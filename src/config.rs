@@ -186,10 +186,12 @@ pub struct ValidationError {
     pub message: String,
 }
 
+/// Messages quote config values, which may hold a key pasted by mistake (#31): it is
+/// redacted here.
 fn invalid(key: impl Into<String>, message: impl Into<String>) -> ValidationError {
     ValidationError {
         key: key.into(),
-        message: message.into(),
+        message: crate::key::redact_keys(&message.into()),
     }
 }
 
@@ -212,8 +214,9 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 
 /// Parse TOML into a `Config` without validating it. The error message names the key
 /// and position, as the `toml` crate reports them.
+/// Parse errors quote the offending line; a key-like token in it is redacted (#31).
 pub fn parse(text: &str) -> Result<Config, String> {
-    toml::from_str(text).map_err(|e| e.to_string().trim_end().to_owned())
+    toml::from_str(text).map_err(|e| crate::key::redact_keys(e.to_string().trim_end()))
 }
 
 impl Config {
@@ -653,6 +656,33 @@ models = ["*"]
         let c = validated(&text).unwrap();
         assert!(c.cors.origins.is_empty());
         assert_eq!(c.cors.allow_headers, DEFAULT_ALLOW_HEADERS);
+    }
+
+    /// #31: a key pasted into the config is not repeated by a parse or validation
+    /// error; the error still says where the problem is.
+    #[test]
+    fn a_key_pasted_into_the_config_is_not_repeated() {
+        const PASTED: &str = "sk-or-v1-PASTEDKEY-0123456789abcdef0123";
+        let key_line = "key_env = \"OPENROUTER_API_KEY\"";
+        // Unquoted: a TOML error, whose snippet quotes the line.
+        let err = parse(&VALID.replace(key_line, &format!("key_env = {PASTED}")))
+            .expect_err("an unquoted value does not parse");
+        assert!(err.contains("line 7, column 11"), "{err}");
+        assert!(err.contains(crate::key::REDACTED), "{err}");
+        assert!(!err.contains("PASTEDKEY"), "{err}");
+        // Under a key name valet does not know.
+        let err = parse(&VALID.replace(key_line, &format!("{key_line}\nkey = \"{PASTED}\"")))
+            .expect_err("an unknown key does not parse");
+        assert!(err.contains("unknown field `key`"), "{err}");
+        assert!(!err.contains("PASTEDKEY"), "{err}");
+        // In a value that validation quotes back.
+        let err = validated(&VALID.replace(
+            "origins = [\"https://waos.computer\", ",
+            &format!("origins = [\"{PASTED}\", "),
+        ))
+        .expect_err("not an origin");
+        assert_eq!(err.key, "cors.origins[0]", "{err}");
+        assert!(!err.to_string().contains("PASTEDKEY"), "{err}");
     }
 
     #[test]
