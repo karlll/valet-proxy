@@ -3,7 +3,7 @@ id: "2691deac-b19c-4d54-bf2b-e72ed053e8be"
 number: 34
 title: "OpenAPI spec for valet's endpoints and errors"
 createdAt: "2026-12-05T21:13:23.639966Z"
-updatedAt: "2026-12-05T21:13:26.050355Z"
+updatedAt: "2026-12-05T21:16:34.955907Z"
 assignees:
 - "Claude Code"
 categories:
@@ -52,13 +52,23 @@ The file is JSON, so the test reads it with `serde_json` and needs no new depend
 
 ## Acceptance Criteria
 
-- [ ] `docs/openapi.json` is valid OpenAPI 3.1 (checked with a validator if available)
-- [ ] `cargo test --test openapi` passes and fails if a route or error code drifts
-- [ ] README and CHANGELOG updated
-- [ ] `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`,
+- [x] `docs/openapi.json` is valid OpenAPI 3.1 (checked with a validator if available)
+- [x] `cargo test --test openapi` passes and fails if a route or error code drifts
+- [x] README and CHANGELOG updated
+- [x] `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`,
       `cargo fmt --check` pass
 
 ## Examples
 
 A generated client from `docs/openapi.json` has three operations: `createChatCompletion`,
 `createResponse`, `listModels`.
+
+## Implementation notes
+
+- `docs/openapi.json`, `tests/openapi.rs` (5 tests), README "The endpoints", CHANGELOG.
+- `info.version` is the document's own revision ("1"), not valet's: D40 keeps the
+  version only in `Cargo.toml`.
+- `npx @redocly/cli lint docs/openapi.json` (run by Karl, 2026-12-05): valid, one
+  warning, `no-unused-components` for `components.responses.NotFound`. Intended: 404 is
+  for paths and methods the spec does not list, so no operation references it;
+  `tests/openapi.rs` reads it from there.
