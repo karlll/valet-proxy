@@ -3,7 +3,7 @@ id: "bf21d113-78e8-414b-a462-3f86fb669ec1"
 number: 28
 title: "M3: launchd and systemd unit files"
 createdAt: "2026-12-05T09:56:56.884863Z"
-updatedAt: "2026-12-05T10:09:27.022892Z"
+updatedAt: "2026-12-05T10:23:10.022560Z"
 assignees:
 - "Claude Code"
 categories:
@@ -39,7 +39,7 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 - [x] `tests/packaging.rs` passes.
 - [x] The systemd unit passes `systemd-analyze verify`, run in an Ubuntu container (plan choice 6); the command and its output go in the implementation notes.
-- [ ] Hand check by Karl: the launchd agent installed by the README's steps starts at
+- [x] Hand check by Karl: the launchd agent installed by the README's steps starts at
   login (or `launchctl bootstrap`), serves a call, reloads on `launchctl kill SIGHUP`.
 - [x] Standard gates pass.
 
@@ -89,4 +89,4 @@ WantedBy=default.target
   exit=0
   ```
   The bus line is the container having no systemd running; there are no warnings about the unit. Negative controls: with the binary removed it fails (`Command /root/.cargo/bin/valet is not executable`, exit 1); a misspelled `ExecRelaod` is reported (`Unknown key name 'ExecRelaod'`) but exits 0, so the clean output above is what counts, and `systemd_unit_reloads_with_sighup` guards that directive.
-- Not done here: the hand check (Karl).
+- Hand check, 2026-12-05, accepted by Karl: installed by the README steps (`sed` + `launchctl bootstrap`); `launchctl print` showed running, never exited; `launchctl kill SIGHUP` logged `config reloaded` with the pid unchanged (63193); `/v1/models` 200 and a streamed chat call 200 with the new token, client named in the log. Login restart and remove (steps 7–8) not run.
