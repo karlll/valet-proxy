@@ -3,6 +3,7 @@
 //! place; the router then matches the path (404 otherwise); [`auth`] checks the token
 //! on matched routes only.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Request, State};
@@ -13,15 +14,18 @@ use axum::response::{IntoResponse, Response};
 
 use subtle::ConstantTimeEq;
 
-use crate::AppState;
 use crate::cors;
 use crate::error::ApiError;
 use crate::upstream::{RequestedModel, X_RATELIMIT_REMAINING, set_rate_headers};
+use crate::{AppState, Live};
 
 /// Host and Origin checks, then the rest of the router; CORS headers on the response
 /// when the origin was allowed.
-pub async fn front(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let config = state.config();
+pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    // One snapshot for the whole request (plan choice 1): later steps read it from the
+    // request's extensions, and a reload meanwhile does not change what this one sees.
+    let live = state.live();
+    let config = &live.config;
 
     // 1. Host (F11): defends loopback against DNS rebinding. HTTP/2 carries it in the
     //    URI's authority instead of a header.
@@ -74,6 +78,7 @@ pub async fn front(State(state): State<AppState>, req: Request, next: Next) -> R
     }
 
     // 4. onwards: routing, then the handler.
+    req.extensions_mut().insert(live.clone());
     let mut resp = next.run(req).await;
     if let Some(origin) = &origin {
         cors::decorate(&mut resp, origin, &config.cors);
@@ -126,8 +131,8 @@ pub struct ClientName(pub String);
 /// routes, after `front`, which has already required any `Origin` to be in
 /// `[cors].origins` and adds CORS headers to the refusal (plan choice 3).
 pub async fn auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
-    let config = state.config();
-    let Some(found) = authenticate(req.headers().get(AUTHORIZATION), config) else {
+    let live = snapshot(&state, &req);
+    let Some(found) = authenticate(req.headers().get(AUTHORIZATION), &live.config) else {
         return ApiError::invalid_api_key().into_response();
     };
     let origin = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
@@ -152,6 +157,15 @@ pub async fn auth(State(state): State<AppState>, mut req: Request, next: Next) -
     add_rate_headers(&state, &found.name, &mut resp);
     resp.extensions_mut().insert(client);
     resp
+}
+
+/// The request's [`Live`] snapshot, set by [`front`]. A request that somehow lacks one
+/// (only possible if a route bypassed `front`) gets the current one.
+pub fn snapshot(state: &AppState, req: &Request) -> Arc<Live> {
+    req.extensions()
+        .get::<Arc<Live>>()
+        .cloned()
+        .unwrap_or_else(|| state.live())
 }
 
 /// The bucket's state as rate-limit headers, unless `forward` already set them.

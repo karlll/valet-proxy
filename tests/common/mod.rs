@@ -125,6 +125,8 @@ token_sha256 = "{BROWSER_TOKEN_SHA256}"
 /// A running valet on `127.0.0.1:<ephemeral>`.
 pub struct TestValet {
     pub addr: SocketAddr,
+    /// The running valet's state, for [`TestValet::reload`].
+    pub state: AppState,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -144,11 +146,12 @@ pub async fn spawn_valet_timeouts(builder: &ConfigBuilder, timeouts: Timeouts) -
     let addr = listener.local_addr().unwrap();
     let config = builder.build(addr);
     let key = key::load_with_env(&config.upstream, |_| Ok(TEST_KEY.to_owned())).unwrap();
-    let app = valet_proxy::app(AppState::new(config, key).with_timeouts(timeouts));
+    let state = AppState::new(config, key).with_timeouts(timeouts);
+    let app = valet_proxy::app(state.clone());
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    TestValet { addr, task }
+    TestValet { addr, state, task }
 }
 
 /// A raw HTTP/1.1 request. `Host` defaults to the valet's address unless the test sets
@@ -232,6 +235,14 @@ impl Resp {
 }
 
 impl TestValet {
+    /// Reload the running valet with `builder`'s config (same address) and `key`, as a
+    /// SIGHUP would after loading them.
+    pub fn reload(&self, builder: &ConfigBuilder, key: &str) -> valet_proxy::Reloaded {
+        let config = builder.build(self.addr);
+        let key = key::load_with_env(&config.upstream, |_| Ok(key.to_owned())).unwrap();
+        self.state.reload(config, key)
+    }
+
     /// Send `req` on a fresh connection and read the whole response.
     pub async fn send(&self, req: Req) -> Resp {
         self.try_send(req, None).await.unwrap()

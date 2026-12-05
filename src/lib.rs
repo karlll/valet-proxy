@@ -15,7 +15,7 @@ pub mod token;
 pub mod upstream;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::Router;
 use axum::http::Method;
@@ -29,38 +29,69 @@ use crate::policy::Policy;
 use crate::ratelimit::Limiter;
 use crate::upstream::Timeouts;
 
-/// Shared, read-only state for every request.
+/// Shared state for every request: the reloadable [`Live`] snapshot, and what does not
+/// reload (plan choice 2): the HTTP client, the timeouts and the rate limiter.
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
 
 struct Inner {
-    config: Config,
-    key: UpstreamKey,
+    live: RwLock<Arc<Live>>,
     timeouts: Timeouts,
     http: reqwest::Client,
-    /// Each client's [`Policy`], by name, built at startup.
-    policies: HashMap<String, Policy>,
-    /// Every client's rate-limit bucket (D30).
+    /// Every client's rate-limit bucket (D30), reconfigured in place on reload (D36).
     limiter: Limiter,
 }
 
-impl AppState {
-    /// `config` must have passed [`Config::validate`]. Timeouts are D24's defaults.
-    pub fn new(config: Config, key: UpstreamKey) -> Self {
-        Self::build(config, key, Timeouts::default())
-    }
+/// Everything a reload replaces (D36). Built from a validated config and its key.
+/// `pipeline::front` takes one per request and puts it in the request's extensions, so
+/// a request sees one config from start to end (plan choice 1).
+pub struct Live {
+    pub config: Config,
+    pub key: UpstreamKey,
+    /// Each client's [`Policy`], by name.
+    policies: HashMap<String, Policy>,
+}
 
-    fn build(config: Config, key: UpstreamKey, timeouts: Timeouts) -> Self {
-        AppState(Arc::new(Inner {
-            http: upstream::client(&timeouts),
+impl Live {
+    /// `config` must have passed [`Config::validate`].
+    pub fn new(config: Config, key: UpstreamKey) -> Live {
+        Live {
             policies: config
                 .client
                 .iter()
                 .map(|c| (c.name.clone(), Policy::from_client(c)))
                 .collect(),
-            limiter: Limiter::new(&config.client),
             config,
             key,
+        }
+    }
+
+    /// The policy of the client named `name`, if there is one.
+    pub fn policy(&self, name: &str) -> Option<&Policy> {
+        self.policies.get(name)
+    }
+}
+
+/// What [`AppState::reload`] did, for the log line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reloaded {
+    /// Clients in the new config.
+    pub clients: usize,
+    /// Tables that changed but take effect only after a restart: `"listen"`, `"log"`.
+    pub needs_restart: Vec<&'static str>,
+}
+
+impl AppState {
+    /// `config` must have passed [`Config::validate`]. Timeouts are D24's defaults.
+    pub fn new(config: Config, key: UpstreamKey) -> Self {
+        Self::build(Live::new(config, key), Timeouts::default())
+    }
+
+    fn build(live: Live, timeouts: Timeouts) -> Self {
+        AppState(Arc::new(Inner {
+            http: upstream::client(&timeouts),
+            limiter: Limiter::new(&live.config.client),
+            live: RwLock::new(Arc::new(live)),
             timeouts,
         }))
     }
@@ -70,24 +101,50 @@ impl AppState {
     pub fn with_timeouts(self, timeouts: Timeouts) -> Self {
         let inner = Arc::try_unwrap(self.0)
             .unwrap_or_else(|_| panic!("with_timeouts on a state that is already shared"));
-        Self::build(inner.config, inner.key, timeouts)
+        let live = inner.live.into_inner().unwrap_or_else(|e| e.into_inner());
+        let live = Arc::try_unwrap(live)
+            .unwrap_or_else(|_| panic!("with_timeouts on a state that is already shared"));
+        Self::build(live, timeouts)
+    }
+
+    /// The current snapshot; requests take it once, in `pipeline::front`.
+    pub fn live(&self) -> Arc<Live> {
+        self.0
+            .live
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Swap in `config` and `key`, already loaded and validated (D36). Requests already
+    /// running, open streams included, keep their snapshot; rate-limit buckets carry
+    /// over by client name. `[[listen]]` and `[log]` are not reloaded: the snapshot keeps
+    /// the ones valet started with, and [`Reloaded::needs_restart`] names those that
+    /// differ in `config`.
+    pub fn reload(&self, mut config: Config, key: UpstreamKey) -> Reloaded {
+        let mut live = self.0.live.write().unwrap_or_else(|e| e.into_inner());
+        // `[[listen]]` and `[log]` stay as valet started (D36): the running snapshot
+        // always holds those, so compare with it and carry them over.
+        let mut needs_restart = Vec::new();
+        if config.listen != live.config.listen {
+            needs_restart.push("listen");
+        }
+        if config.log != live.config.log {
+            needs_restart.push("log");
+        }
+        config.listen = live.config.listen.clone();
+        config.log = live.config.log.clone();
+        let reloaded = Reloaded {
+            clients: config.client.len(),
+            needs_restart,
+        };
+        self.0.limiter.reconfigure(&config.client);
+        *live = Arc::new(Live::new(config, key));
+        reloaded
     }
 
     pub fn timeouts(&self) -> &Timeouts {
         &self.0.timeouts
-    }
-
-    pub fn config(&self) -> &Config {
-        &self.0.config
-    }
-
-    pub fn key(&self) -> &UpstreamKey {
-        &self.0.key
-    }
-
-    /// The policy of the client named `name`, if there is one.
-    pub fn policy(&self, name: &str) -> Option<&Policy> {
-        self.0.policies.get(name)
     }
 
     /// The per-client rate limiter.

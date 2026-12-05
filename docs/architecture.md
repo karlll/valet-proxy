@@ -33,10 +33,19 @@ step 5 is `pipeline::auth`, a route layer, so it runs only on matched routes; st
 `Endpoint` (upstream path, whether a body is read). Step 9's time limits are
 `upstream::Timeouts` (D24), held in `AppState`. Step 6 is in `pipeline::auth`, right
 after the token matched. The policy part of step 7 is `policy::Policy::check_body`
-(`src/policy.rs`; one `Policy` per client, built at startup and held in `AppState`), which
+(`src/policy.rs`; one `Policy` per client, built with the config and held in `Live`), which
 `forward` runs on the parsed body for chat and Responses; the bytes go upstream as the
 client sent them. Step 8 is `ratelimit::Limiter` (`src/ratelimit.rs`, one bucket per
 client, held in `AppState`), which `forward` asks for a token after step 7.
+
+What a reload replaces (D36) — the config, the key and the policies — is one `Live`
+value (`src/lib.rs`) behind a lock in `AppState`. `front` takes the current `Arc<Live>`
+once and puts it in the request's extensions; `auth` and `forward` read it from there,
+so a request sees one config from start to end, and a stream holds its `Live` until it
+ends. `AppState::reload` swaps in a new `Live` and reconfigures the limiter in place
+(buckets kept by client name, capped at the new rate); the new `Live` keeps the running
+`[[listen]]` and `[log]`, which only a restart changes. The HTTP client and the
+timeouts are outside `Live` and never reload.
 
 `pipeline::access_log`, the outermost layer, writes one line per request at `info`:
 method, path, origin, client, model, status, latency (S9). The client comes from a

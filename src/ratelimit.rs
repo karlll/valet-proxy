@@ -119,6 +119,32 @@ impl Limiter {
         }
     }
 
+    /// After a reload (D36): a remaining client keeps its bucket, its tokens capped at
+    /// the new rate, and refills at the new rate from now on; a new client starts full;
+    /// a removed client's bucket goes.
+    pub fn reconfigure(&self, clients: &[Client]) {
+        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut old = std::mem::take(&mut *buckets);
+        for c in clients {
+            let per_minute = c.requests_per_minute;
+            let bucket = match old.remove(&c.name) {
+                // Used before: keep what is left.
+                Some(b) if b.last.is_some() => Bucket {
+                    tokens: b.tokens.min(f64::from(per_minute)),
+                    last: b.last,
+                    per_minute,
+                },
+                // Never used, or new: full at the new rate.
+                _ => Bucket {
+                    tokens: f64::from(per_minute),
+                    last: None,
+                    per_minute,
+                },
+            };
+            buckets.insert(c.name.clone(), bucket);
+        }
+    }
+
     /// Where `client` stands, without taking a token. `None` for an unknown client.
     pub fn peek(&self, client: &str, now: Instant) -> Option<State> {
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,5 +286,60 @@ mod tests {
             Verdict::Limited { .. }
         ));
         assert_eq!(l.peek("nobody", Instant::now()), None);
+    }
+
+    #[test]
+    fn reconfigure_keeps_a_used_bucket_capped_at_a_lower_rate() {
+        let l = limiter(10);
+        let t = Instant::now();
+        for _ in 0..3 {
+            l.take("a", t);
+        }
+        // 7 left; at 20 per minute the count carries over.
+        l.reconfigure(&[client("a", 20), client("b", 10)]);
+        assert_eq!(l.peek("a", t).unwrap().remaining, 7);
+        // At 5 per minute it is capped at the new bucket size.
+        l.reconfigure(&[client("a", 5), client("b", 10)]);
+        let s = l.peek("a", t).unwrap();
+        assert_eq!(
+            s,
+            State {
+                remaining: 5,
+                reset_s: 0
+            }
+        );
+        // And refills at the new rate: one token every 12 s.
+        for _ in 0..5 {
+            l.take("a", t);
+        }
+        assert!(matches!(l.take("a", t), Verdict::Limited { .. }));
+        assert_eq!(
+            allowed(l.take("a", t + Duration::from_secs(12))).remaining,
+            0
+        );
+    }
+
+    #[test]
+    fn reconfigure_raises_an_unused_bucket_to_the_new_rate() {
+        let l = limiter(10);
+        l.reconfigure(&[client("a", 30), client("b", 10)]);
+        assert_eq!(allowed(l.take("a", Instant::now())).remaining, 29);
+    }
+
+    #[test]
+    fn reconfigure_starts_a_new_client_full_and_forgets_a_removed_one() {
+        let l = limiter(10);
+        let t = Instant::now();
+        l.take("b", t);
+        l.reconfigure(&[client("a", 10), client("c", 4)]);
+        assert_eq!(
+            l.peek("c", t),
+            Some(State {
+                remaining: 4,
+                reset_s: 0
+            })
+        );
+        assert_eq!(l.peek("b", t), None);
+        assert!(matches!(l.take("b", t), Verdict::Limited { .. }));
     }
 }

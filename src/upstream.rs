@@ -14,6 +14,7 @@
 //! whole (up to [`MAX_MODELS_BYTES`]) and its `data` reduced to the models the client
 //! may call ([`filter_models`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -24,10 +25,10 @@ use futures_util::{Stream, StreamExt};
 
 use serde_json::{Map, Value};
 
-use crate::AppState;
 use crate::error::ApiError;
 use crate::pipeline::ClientName;
 use crate::ratelimit::{self, Verdict};
+use crate::{AppState, Live};
 
 /// Largest request body accepted (plan choice 4); S6 limits are revisited in M4.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -147,12 +148,9 @@ async fn forward_inner(
     requested_model: &mut Option<RequestedModel>,
 ) -> Response {
     let method = req.method().clone();
-    let base = state
-        .config()
-        .upstream
-        .base_url
-        .as_str()
-        .trim_end_matches('/');
+    // The request's snapshot (plan choice 1): config, key and policy from one reload.
+    let live = crate::pipeline::snapshot(state, &req);
+    let base = live.config.upstream.base_url.as_str().trim_end_matches('/');
     let mut url = format!("{base}/{}", endpoint.upstream_path);
     if !endpoint.reads_body
         && let Some(query) = req.uri().query()
@@ -166,16 +164,16 @@ async fn forward_inner(
     // `auth` ran before every handler, so the client is a configured one.
     let Some((client_name, policy)) = client
         .as_ref()
-        .and_then(|c| Some((c.0.as_str(), state.policy(&c.0)?)))
+        .and_then(|c| Some((c.0.as_str(), live.policy(&c.0)?)))
     else {
         return ApiError::invalid_api_key().into_response();
     };
     let mut outgoing = state
         .http()
         .request(method, url)
-        .header(AUTHORIZATION, state.key().bearer());
+        .header(AUTHORIZATION, live.key.bearer());
     // Attribution from config only (D5); the client's own values were never copied.
-    let upstream_config = &state.config().upstream;
+    let upstream_config = &live.config.upstream;
     for (name, value) in [
         ("http-referer", &upstream_config.referer),
         ("x-title", &upstream_config.title),
@@ -284,6 +282,12 @@ async fn forward_inner(
         resp = resp.header(CONTENT_TYPE, ct);
     }
     let body = idle_limited(upstream.bytes_stream(), state.timeouts().stream_idle);
+    // The stream holds the snapshot it started with until it ends (D36: a removed
+    // client's open stream runs to the end).
+    let held = live.clone();
+    let body = body.inspect(move |_| {
+        let _held: &Arc<Live> = &held;
+    });
     let mut resp = resp
         .body(Body::from_stream(body))
         .expect("status and content-type come from a valid response");
