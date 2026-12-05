@@ -1,6 +1,6 @@
 # valet-proxy: milestone outline
 
-*Last updated: 2026-12-03.*
+*Last updated: 2026-12-05.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still
 needs. Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -9,14 +9,16 @@ in [`architecture.md`](architecture.md) § 5, which wins over this outline.
 
 The order is browser-first (D12): the riskiest mechanism is an agent in a browser tab,
 inside a dedicated worker, calling a loopback address through CORS. M0 proves that end
-to end; the PRD's milestones follow, renumbered M1–M3.
+to end; the PRD's milestones follow, renumbered M1–M3. The PRD's last milestone,
+hardening and packaging, was split in two on 2026-12-05 after spike S3: M3 for running
+valet day to day, M4 for further listeners, started when a sandbox needs one.
 
 | PRD v2 | This outline |
 |---|---|
 | — | Spike S1, M0 |
 | M1 working swap, M2 streaming/models/browsers | M1 (what M0 did not cover) |
 | M3 controls | M2 |
-| M4 hardening and packaging | M3 |
+| M4 hardening and packaging | M3 (day to day) and M4 (further listeners) |
 
 ## Spike S1: loopback calls from a waos dedicated worker (#1)
 
@@ -127,24 +129,78 @@ D33 (fail closed at the known cost places; unknown top-level fields pass), D34 (
 required, `origins` default `[]`, no `model` → 403). Detailed plan:
 [`plans/m2.md`](plans/m2.md).
 
-## M3: hardening and packaging
+## Spike S3: reaching valet from Docker Desktop and Apple container (#24)
 
-**Goal.** valet can serve sandboxes on other listeners safely and runs as a service.
+**Question.** How do the two sandboxes Karl wants to serve, Docker Desktop and Apple
+`container`, reach valet: through the loopback listener, a bridge-address listener, or
+a Unix socket?
 
-**Scope.** Further listeners: interface address with TLS (rustls, S8), Unix socket (D10);
-`allow_any_interface` (S7); body, header and duration limits, `Transfer-Encoding` checks
-(S6); SIGHUP reload of clients, origins and key (F18); macOS Keychain key source (D13);
-launchd and systemd units; `cargo install valet-proxy`.
+**Verdict (2026-12-05, Docker half only):** a Docker Desktop container reaches valet's
+`127.0.0.1` listener through `host.docker.internal`, once `host.docker.internal:<port>`
+is in `hosts`; streaming and cancellation work. A host Unix socket mounted into a
+container is visible but cannot be connected. So Docker needs no new listener, TLS or
+socket. The Apple container half was not run (Karl: skipped for now); it is the only
+known case for a further listener and starts M4 when taken up. Report:
+[`spikes/s3-sandbox-reachability.md`](spikes/s3-sandbox-reachability.md).
+
+## M3: running valet day to day
+
+**Goal.** valet runs as a service, serves Docker Desktop containers, picks up client
+changes without a restart, and can take its key from the Keychain.
+
+**Scope.** Docker Desktop through the loopback listener (S3): `host.docker.internal`
+in `hosts`, documented, with a test that the Host check accepts it; SIGHUP reload of
+clients, origins and key (F18); macOS Keychain key source (D13); launchd and systemd
+unit files with README steps; the crate ready to publish (`cargo install valet-proxy`):
+license, metadata, `cargo publish --dry-run` passes. Publishing is Karl's.
+
+**Exit criteria.**
+
+- A Docker Desktop container makes a streamed chat call through valet.
+- A SIGHUP that removes a client makes its token get 401 without a restart.
+- valet starts under launchd (and systemd) from the documented unit, with the key from
+  the Keychain on macOS.
+
+**Decisions needed.**
+
+- SIGHUP: in-flight streams of a removed client finish (recommended). What reloads:
+  clients, `[cors]`, `[upstream]` and the key; `[[listen]]` and `[log]` need a restart
+  and a change to them is logged (recommended). An invalid config on reload: keep
+  running the old one and log the error (recommended). Rate-limit buckets carry over by
+  client name, capped at the new rate (recommended).
+- Keychain: through the `security-framework` crate or the `/usr/bin/security` tool.
+  Needs spike S2 first: whether an unsigned, rebuilt binary is prompted again, and what
+  happens under launchd with nobody to answer.
+- Service units: files in the repo and README steps (recommended), or a
+  `valet service install` command.
+- Docker: `host.docker.internal` stays opt-in in `hosts` (recommended), not a default.
+- The crate's license: `MIT OR Apache-2.0` (recommended).
+
+## M4: further listeners
+
+**Goal.** valet can serve sandboxes that cannot reach the Mac's loopback, such as Apple
+`container` or a machine on the LAN, safely. Started when such a sandbox is needed;
+Apple container first runs the rest of spike S3 (its hand check is in the report).
+
+**Scope.** Further listeners: an interface or bridge address, optionally with TLS
+(rustls, S8), a Unix socket (D10) if S3 finds a user for it; `allow_any_interface`
+(S7); body, header and duration limits, `Transfer-Encoding` checks (S6), which needs
+valet's own accept loop (axum's `serve` sets no header-read timeout and no connection
+cap); the key-leak test on every listener.
 
 **Exit criteria.**
 
 - A scripted test cannot extract the key through any request, header or error path, on
   any listener.
-- A SIGHUP that removes a client makes its token get 401 without a restart.
-- valet starts under launchd (and systemd) from the documented unit.
+- A sandbox on a further listener makes a streamed chat call; a slow or oversized
+  request on it is cut off.
 
-**Decisions needed.**
+**Decisions needed** (recommendations from M3's phase 1, 2026-12-05):
 
-- What SIGHUP does to in-flight streams of a removed client: let them finish (recommended).
-- Keychain crate: `security-framework` (recommended).
-- Whether valet installs its own service unit (`valet service install`) or the docs show it.
+- Plain HTTP on a non-loopback address: allowed, with a startup warning.
+- A listener address that does not exist yet at startup (a bridge that appears with
+  the first container): retry, or fail with a clear message (S3's step C4 decides).
+- Limits as documented constants, not configuration (headers 64 KiB, 10 s for the
+  headers, 60 s for the body, 512 connections per listener).
+- Unix socket mode `0600` by default; a stale socket is removed only if nothing answers.
+- TLS key file must be `0600`; a new certificate needs a restart.

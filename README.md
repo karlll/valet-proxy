@@ -14,8 +14,9 @@ It serves programs on the same machine and agents in a browser tab, such as
 > not, and `GET /v1/models`, with the Host, Origin, CORS and token checks, upstream time
 > limits and `valet token new`; per client: the origins its token may be used from, the
 > models and paid extras it may call (`/v1/models` shows only those), and a request
-> rate; an access log naming client and model, as text or JSON. Not yet (M3): other
-> listeners, reloading the config without a restart, service units. See
+> rate; an access log naming client and model, as text or JSON. Not yet: reloading
+> the config without a restart, Keychain and service units (M3); listeners beyond
+> loopback (M4). See
 > [`docs/PLAN.md`](docs/PLAN.md). Coming from M1? See [Upgrading from M1](#upgrading-from-m1).
 
 ## Quick start

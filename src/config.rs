@@ -1,6 +1,6 @@
 //! Loading and validating `valet.toml`.
 //!
-//! The schema is the PRD's, without the keys of M3 (see `docs/plans/m0.md`,
+//! The schema is the PRD's, without the keys of M3 and M4 (see `docs/plans/m0.md`,
 //! "Configuration", and `docs/plans/m2.md`, "Configuration").
 //! Unknown keys are an error (`deny_unknown_fields`), so a config written for a later
 //! milestone fails to load instead of running without the rules it asks for.
@@ -233,7 +233,7 @@ impl Config {
             _ => {
                 return Err(invalid(
                     "listen",
-                    "only one [[listen]] is supported until M3 (further listeners)",
+                    "only one [[listen]] is supported until M4 (further listeners)",
                 ));
             }
         }
@@ -644,7 +644,7 @@ models = ["*"]
         let text = format!("{VALID}\n[[listen]]\naddress = \"127.0.0.1:8081\"\nhosts = [\"x\"]\n");
         let err = validated(&text).unwrap_err();
         assert_eq!(err.key, "listen");
-        assert!(err.message.contains("M3"), "{}", err.message);
+        assert!(err.message.contains("M4"), "{}", err.message);
     }
 
     #[test]

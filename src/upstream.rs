@@ -29,13 +29,13 @@ use crate::error::ApiError;
 use crate::pipeline::ClientName;
 use crate::ratelimit::{self, Verdict};
 
-/// Largest request body accepted (plan choice 4); configurable from M3.
+/// Largest request body accepted (plan choice 4); S6 limits are revisited in M4.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Largest `/v1/models` answer valet reads to filter it (D32).
 pub const MAX_MODELS_BYTES: usize = 16 * 1024 * 1024;
 
-/// How long valet waits on the upstream (D24). Constants until M3 makes them
+/// How long valet waits on the upstream (D24). Constants until M4 makes them
 /// configurable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {

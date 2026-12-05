@@ -1,6 +1,6 @@
 # valet-proxy: architecture and decisions
 
-*Covers: M2. Last updated: 2026-12-04.*
+*Covers: M2. Last updated: 2026-12-05.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -102,9 +102,9 @@ error. These rules are enforced at load time
 
 - Exactly one of `key_env` or `key_file` (D13). A `key_file` must not be readable by
   group or others (`0600` or `0400`); the key must be visible ASCII.
-- Exactly one `[[listen]]` until M3, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
-  *(planned, M3)* more listeners, and `allow_any_interface = true` to allow those addresses.
-- *(planned, M3)* A Unix socket listener has no `hosts` key; any other listener must have one (D10).
+- Exactly one `[[listen]]` until M4, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
+  *(planned, M4)* more listeners, and `allow_any_interface = true` to allow those addresses.
+- *(planned, M4)* A Unix socket listener has no `hosts` key; any other listener must have one (D10).
 - Every origin a `[[client]]` lists is also in `[cors].origins` (D7), and passes the same
   exact-origin rule. Default `origins = []`: local programs only (D34).
 - Origins are exact serialized origins (`scheme://host[:port]`): no `*`, no `null`, no
@@ -160,7 +160,7 @@ and an idle cut included; from M2 the client-origin, model and extra 403s, the p
 | D21 | Error body for proxy-side errors | OpenAI's format: `{"error": {"message": "...", "type": "...", "code": "..."}}`, with `type` from OpenAI's set (`invalid_request_error`, `authentication_error`, `permission_error`, …) and `code` a stable valet string (e.g. `invalid_api_key`, `origin_not_allowed`). Messages never contain key material (S4). Upstream error bodies pass through unchanged (F8). (2026-12-03, Karl) | A valet-specific format (SDKs would not parse it) |
 | D22 | `/v1/models` in M1 | Forwarded to `<base_url>/models` with the client's query string, response passed through untouched; no filtering until M2 brings allowlists. (2026-12-03, Karl) | Filtering by a per-client list already in M1 |
 | D23 | `valet token new <name>` | Prints the token once and a ready `[[client]]` block (name, `token_sha256`) to paste; never edits `valet.toml`. Token format `valet_` + 64 hex characters (32 bytes from the OS random source); the prefix makes a leaked token easy to recognise and search for. (2026-12-03, Karl) | Editing the config in place (a tool rewriting the security config; comments and layout at risk); plain hex without a prefix |
-| D24 | Upstream timeouts | Connect 10 s (a failure is 502 `upstream_unreachable`); response headers within 600 s, else 504 `upstream_timeout`; while streaming, at most 120 s without any bytes (keep-alive comments count), else the stream is cut and the connection closed, logged at `warn`. No cap on total length. Constants until M3 makes limits configurable. (2026-12-03, Karl) | Connect + headers only (a stalled stream holds a connection forever); one overall limit (cuts long legitimate streams) |
+| D24 | Upstream timeouts | Connect 10 s (a failure is 502 `upstream_unreachable`); response headers within 600 s, else 504 `upstream_timeout`; while streaming, at most 120 s without any bytes (keep-alive comments count), else the stream is cut and the connection closed, logged at `warn`. No cap on total length. Constants until M4 makes limits configurable. (2026-12-03, Karl; "M3" became M4 when the milestone was split, 2026-12-05) | Connect + headers only (a stalled stream holds a connection forever); one overall limit (cuts long legitimate streams) |
 | D25 | Checking the OpenAI Python SDK (M1 exit) | A check script run by hand in a throwaway venv drives valet with the real SDK against the fake upstream (chat streamed and not, Responses); the exit demo repeats it with the real key. Not part of `cargo test`. (2026-12-03, Karl) | Only the exit demo |
 | D26 | A refused request's unread body | Before answering, valet reads and drops up to 64 KiB of a body that nothing read, for at most 1 s, so the refusal is not lost to a TCP reset. A body declared larger is not drained; that connection may still end in a reset. Found as flaky tests (#15), reproduced by sending the body after the response. (2026-12-04, Karl: the fix recommended on #15) | Fixing only the test harness (real clients would still lose the 401); draining up to the 4 MiB body cap (more work for an unauthenticated request) |
 | D27 | Model patterns (F13) | A `[[client]] models` entry is an exact model id in which `*` matches any run of characters, `/` included (`anthropic/*`, `openai/gpt-*`, `*`). It is matched against the requested id with its `:suffix` part removed; suffixes follow D28. Patterns contain no `:`. (2026-12-04, Karl) | Matching the full id with suffix (`anthropic/*` would allow `:online`); regular expressions |

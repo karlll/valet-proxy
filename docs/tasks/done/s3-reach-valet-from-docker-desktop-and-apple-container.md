@@ -3,7 +3,7 @@ id: "ba2344a5-7d68-437f-aca6-eebf217c4125"
 number: 24
 title: "S3: reach valet from Docker Desktop and Apple container"
 createdAt: "2026-12-05T09:40:28.984029Z"
-updatedAt: "2026-12-05T09:48:30.986515Z"
+updatedAt: "2026-12-05T09:50:38.172754Z"
 assignees:
 - "Claude Code"
 categories:
@@ -43,7 +43,7 @@ Questions:
 - [x] Docker half run; results for questions 1, 2 and 4 (Docker) recorded, with commands and output.
 - [ ] ~~Apple `container` half run~~: not run; skipped by Karl on 2026-12-05. The hand check stays in the report.
 - [x] Report status `done` (for Docker), with a Verdict answering 1, 2, 4 for Docker; 3 and 4 open for Apple container, and the consequence for M3's listener scope.
-- [ ] `docs/PLAN.md` M3 matches the verdict.
+- [x] `docs/PLAN.md` M3 matches the verdict: split into M3 (day to day, incl. Docker through loopback) and M4 (further listeners, started when a sandbox needs one), 2026-12-05 with Karl.
 
 ## Examples
 
@@ -56,4 +56,4 @@ docker run --rm curlimages/curl -sN http://host.docker.internal:18090/v1/chat/co
 
 ## Implementation notes
 
-Done 2026-12-05 for Docker Desktop 4.99.0. A container reaches valet's `127.0.0.1` listener through `host.docker.internal` once `host.docker.internal:<port>` is in `hosts`; streaming and cancellation work; a bind-mounted host Unix socket is visible but cannot be connected. Apple container not run (Karl: skip for now). `docs/PLAN.md` M3 is updated with Karl in phase 1.
+Done 2026-12-05 for Docker Desktop 4.99.0. A container reaches valet's `127.0.0.1` listener through `host.docker.internal` once `host.docker.internal:<port>` is in `hosts`; streaming and cancellation work; a bind-mounted host Unix socket is visible but cannot be connected. Apple container not run (Karl: skip for now). `docs/PLAN.md`: M3 split into M3 (day to day) and M4 (further listeners); "until M3" for listeners and limits now says M4 in the README, architecture § 4 and D24, the config error and `upstream.rs` comments.
