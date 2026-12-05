@@ -7,6 +7,8 @@ the version covers.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Added
 
 - A local proxy for OpenRouter's OpenAI-compatible API: clients hold a revocable proxy
@@ -35,4 +37,5 @@ the version covers.
   never repeated in the error.
 - `valet --version` (`-V`).
 
-[Unreleased]: https://github.com/karlll/valet-proxy/commits/main
+[Unreleased]: https://github.com/karlll/valet-proxy/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/karlll/valet-proxy/tree/v0.2.0
