@@ -10,16 +10,20 @@ job and can be taken back.
 It serves programs on the same machine and agents in a browser tab, such as
 [waos](https://waos.computer). It answers CORS for the browser origins you list.
 
-> **Status: M3.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
-> not, and `GET /v1/models`, with the Host, Origin, CORS and token checks, upstream time
-> limits and `valet token new`; per client: the origins its token may be used from, the
-> models and paid extras it may call (`/v1/models` shows only those), and a request
-> rate; an access log naming client and model, as text or JSON. Clients, origins and
-> the key [reload on SIGHUP](#reloading-the-config) without a restart; valet
-> [runs as a service](#run-as-a-service) under launchd or systemd, and serves
-> [Docker Desktop containers](#from-a-docker-desktop-container). Not yet: listeners
-> beyond loopback (M4); the macOS Keychain as key source (later). See
-> [`docs/PLAN.md`](docs/PLAN.md). Coming from M1? See [Upgrading from M1](#upgrading-from-m1).
+What it does:
+
+- `POST /v1/chat/completions`, `POST /v1/responses` and `GET /v1/models`, streamed and
+  not, with Host, Origin, CORS and token checks and upstream time limits.
+- Per client: the browser origins its token may be used from, the models and paid
+  extras it may call (`/v1/models` lists only those), and a request rate.
+- An access log naming client and model, as text or JSON.
+- `valet token new` to make tokens; clients, origins and the key
+  [reload on SIGHUP](#reloading-the-config) without a restart.
+- [Runs as a service](#run-as-a-service) under launchd or systemd, and serves
+  [Docker Desktop containers](#from-a-docker-desktop-container).
+
+valet listens on loopback only, and reads the key from an environment variable or a
+file.
 
 ## Quick start
 
@@ -135,8 +139,8 @@ token taken from a browser page doesn't work from `curl`, and a local program's 
 doesn't work from a web page.
 
 Each `[[client]]` needs `models`: the model ids it may call, where `*` matches any run of
-characters (`anthropic/*`, `openai/gpt-*`), or `["*"]` for every model. A config from
-M1 without it doesn't load, and the error says what to add. A chat or Responses request
+characters (`anthropic/*`, `openai/gpt-*`), or `["*"]` for every model. A client
+without it doesn't load, and the error says what to add. A chat or Responses request
 must name a model, and every model in it (`model` and the fallback list `models`) must
 match. Suffixes are matched separately: `:free`, `:floor` and `:exacto` are always
 allowed; others need an `extras` entry.
@@ -385,20 +389,6 @@ systemctl --user daemon-reload
 A user unit runs while you are logged in. To keep it running without a login session,
 `loginctl enable-linger $USER`.
 
-## Upgrading from M1
-
-- Every `[[client]]` needs `models`. valet doesn't start without it and says what to
-  add; `models = ["*"]` keeps M1's behaviour.
-- A token used from a browser page needs that page in its client's `origins` (as well
-  as in `[cors].origins`), or it gets 403 `origin_not_allowed`. Use one client per kind
-  of caller: a token with `origins` no longer works from a local program.
-- A chat or Responses request must name a `model` (403 `model_not_allowed` otherwise),
-  and paid extras (`:online`, `:nitro`, `plugins`, `web_search_options`, built-in tool
-  types) need `extras`.
-- Each client may make 60 requests a minute unless `requests_per_minute` says
-  otherwise.
-- `/v1/models` lists only the models the token may call.
-
 ## Browsers and Chrome's "Loopback network" permission
 
 When a page on a public site, such as `https://waos.computer`, first calls valet, Chrome
@@ -443,7 +433,6 @@ A page served from a loopback origin itself, such as the waos dev server on
 
 - [`docs/PRD.md`](docs/PRD.md): goals, requirements, threat model
 - [`docs/architecture.md`](docs/architecture.md): the design and every settled decision
-- [`docs/PLAN.md`](docs/PLAN.md): milestones; [`docs/plans/`](docs/plans/): detailed plans
 
 ## License
 
