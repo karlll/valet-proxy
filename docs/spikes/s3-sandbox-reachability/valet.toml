@@ -1,0 +1,14 @@
+# Spike S3: valet on loopback in front of fake_upstream.py. Token: "test".
+# Run from the repo root: VALET_S3_KEY=sk-fake target/debug/valet --config docs/spikes/s3-sandbox-reachability/valet.toml
+[[listen]]
+address = "127.0.0.1:18090"
+hosts = ["127.0.0.1:18090"]             # step D3 adds "host.docker.internal:18090"
+
+[upstream]
+base_url = "http://127.0.0.1:18091/api/v1"
+key_env = "VALET_S3_KEY"
+
+[[client]]
+name = "sandbox"
+token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+models = ["*"]
