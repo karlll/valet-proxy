@@ -170,7 +170,7 @@ license, metadata, `cargo publish --dry-run` passes. Publishing is Karl's.
 - Service units: files in the repo and README steps (recommended), or a
   `valet service install` command.
 - Docker: `host.docker.internal` stays opt-in in `hosts` (recommended), not a default.
-- The crate's license: `MIT OR Apache-2.0` (recommended).
+- The crate's license: settled, MIT (D35).
 
 **Not in M3.** The macOS Keychain key source (D13) was taken out on 2026-12-05 (Karl)
 and waits for a later milestone. When it is taken up, its first step is a spike (S2):
