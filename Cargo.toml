@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2024"
 description = "A local proxy that lets agents call OpenRouter without holding the OpenRouter key"
 rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/karlll/valet-proxy"
+readme = "README.md"
+keywords = ["openrouter", "proxy", "llm", "openai", "api-key"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+# Plan choice 7: only what builds the crate; docs, tasks, tests, spikes and scripts stay out.
+include = ["src/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [[bin]]
 name = "valet"

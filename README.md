@@ -21,11 +21,18 @@ It serves programs on the same machine and agents in a browser tab, such as
 
 ## Quick start
 
-### 1. Build
+### 1. Install
+
+valet is the crate `valet-proxy`; the binary it installs is `valet`.
 
 ```sh
-cargo build --release        # → target/release/valet
+cargo install valet-proxy                                       # once it is on crates.io
+cargo install --git https://github.com/karlll/valet-proxy      # from the repository
+cargo install --path .                                          # from a checkout
 ```
+
+Each puts `valet` in `~/.cargo/bin`. To build without installing,
+`cargo build --release` gives `target/release/valet`.
 
 ### 2. Give valet the OpenRouter key
 
@@ -46,7 +53,7 @@ spending limits of its own yet, and the limit caps what any token can spend.
 One token per client (an agent, a program). Name the client:
 
 ```sh
-target/release/valet token new waos
+valet token new waos
 ```
 
 ```text
@@ -153,7 +160,7 @@ limit remains the backstop.
 ### 5. Run
 
 ```sh
-target/release/valet                       # or: valet --config <path>
+valet                       # or: valet --config <path>
 ```
 
 To keep it running in the background, see [Run as a service](#run-as-a-service).
@@ -284,12 +291,9 @@ user agent on macOS, a systemd user unit on Linux. Both files are in
 [`packaging/`](packaging/); there is no installer, the steps below are all of it.
 
 A service doesn't get your shell's environment variables, so give valet the key from a
-file: `key_file` in `[upstream]` (step 2 of the quick start), not `key_env`. Install
-valet to a fixed path first:
-
-```sh
-cargo install --path .        # → ~/.cargo/bin/valet
-```
+file: `key_file` in `[upstream]` (step 2 of the quick start), not `key_env`. Both
+files run `~/.cargo/bin/valet`, where `cargo install` puts it (step 1 of the quick
+start).
 
 ### macOS (launchd)
 
@@ -407,3 +411,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 - [`docs/PRD.md`](docs/PRD.md): goals, requirements, threat model
 - [`docs/architecture.md`](docs/architecture.md): the design and every settled decision
 - [`docs/PLAN.md`](docs/PLAN.md): milestones; [`docs/plans/`](docs/plans/): detailed plans
+
+## License
+
+MIT; see [`LICENSE`](LICENSE).
