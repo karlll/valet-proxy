@@ -3,8 +3,9 @@ id: "ce4829c5-03e9-4312-9cdd-201107535abc"
 number: 33
 title: "Cut v0.2.0"
 createdAt: "2026-12-05T17:37:46.047082Z"
-updatedAt: "2026-12-05T17:37:52.249201Z"
-assignees: []
+updatedAt: "2026-12-05T20:34:35.435565Z"
+assignees:
+- "Claude Code"
 categories:
 - "standalone"
 - "packaging"
