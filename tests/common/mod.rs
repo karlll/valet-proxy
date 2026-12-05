@@ -41,6 +41,9 @@ pub struct ConfigBuilder {
     pub extra_hosts: Vec<String>,
     pub origins: Vec<String>,
     pub base_url: String,
+    /// The key source line in `[upstream]`; `key_env = "VALET_TEST_KEY"` by default,
+    /// which [`spawn_valet`] answers with [`TEST_KEY`].
+    pub key: String,
     /// Extra raw TOML lines in the `[upstream]` table (e.g. `title = "x"`).
     pub upstream_extra: String,
     /// The test client's lines after its name and hash: `models` (required) and any
@@ -61,6 +64,7 @@ impl Default for ConfigBuilder {
             // Nothing listens on the discard port: a request that gets this far ends in
             // a quick 502, and no test ever reaches the real OpenRouter.
             base_url: "http://127.0.0.1:9/api/v1".into(),
+            key: r#"key_env = "VALET_TEST_KEY""#.into(),
             upstream_extra: String::new(),
             client: "models = [\"*\"]".into(),
             browser_client: format!("origins = [{WAOS:?}, {DEV:?}]\nmodels = [\"*\"]"),
@@ -71,6 +75,13 @@ impl Default for ConfigBuilder {
 
 impl ConfigBuilder {
     pub fn build(&self, addr: SocketAddr) -> Config {
+        let mut c = config::parse(&self.text(addr)).expect("test config parses");
+        c.validate().expect("test config is valid");
+        c
+    }
+
+    /// The config as TOML text, listening on `addr`, e.g. to write to a file.
+    pub fn text(&self, addr: SocketAddr) -> String {
         let origins = self
             .origins
             .iter()
@@ -94,7 +105,7 @@ hosts = [{hosts}]
 
 [upstream]
 base_url = "{base_url}"
-key_env = "VALET_TEST_KEY"
+{key}
 {upstream_extra}
 
 [cors]
@@ -111,14 +122,13 @@ token_sha256 = "{BROWSER_TOKEN_SHA256}"
 {browser_client}
 {extra}"#,
             base_url = self.base_url,
+            key = self.key,
             upstream_extra = self.upstream_extra,
             client = self.client,
             browser_client = self.browser_client,
             extra = self.extra,
         );
-        let mut c = config::parse(&text).expect("test config parses");
-        c.validate().expect("test config is valid");
-        c
+        text
     }
 }
 

@@ -143,6 +143,47 @@ impl AppState {
         reloaded
     }
 
+    /// What SIGHUP does (F18, D36): load the config file at `path` and its key the way
+    /// startup does, then [`AppState::reload`]. Logs `config reloaded` and a `needs a
+    /// restart` warning per table in [`Reloaded::needs_restart`]; if loading fails,
+    /// nothing changes and `reload failed` is logged with the startup error text, which
+    /// names the file and the config key but never holds key material (S1).
+    pub fn reload_from_file(&self, path: &std::path::Path) -> Result<Reloaded, String> {
+        let loaded = config::load(path)
+            .map_err(|e| e.to_string())
+            .and_then(|config| {
+                let key = key::load(&config.upstream).map_err(|e| e.to_string())?;
+                Ok((config, key))
+            });
+        let (config, key) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::error!(%error, "reload failed; keeping the running config");
+                return Err(error);
+            }
+        };
+        let origins = config.cors.origins.len();
+        let reloaded = self.reload(config, key);
+        tracing::info!(
+            config = %path.display(),
+            clients = reloaded.clients,
+            origins,
+            "config reloaded",
+        );
+        for &table in &reloaded.needs_restart {
+            let shown = if table == "listen" {
+                "[[listen]]"
+            } else {
+                "[log]"
+            };
+            tracing::warn!(
+                table,
+                "a change to {shown} needs a restart; the running one stays",
+            );
+        }
+        Ok(reloaded)
+    }
+
     pub fn timeouts(&self) -> &Timeouts {
         &self.0.timeouts
     }

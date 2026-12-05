@@ -1,6 +1,6 @@
 # valet-proxy: architecture and decisions
 
-*Covers: M2. Last updated: 2026-12-05.*
+*Covers: M3. Last updated: 2026-12-05.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -38,6 +38,8 @@ after the token matched. The policy part of step 7 is `policy::Policy::check_bod
 client sent them. Step 8 is `ratelimit::Limiter` (`src/ratelimit.rs`, one bucket per
 client, held in `AppState`), which `forward` asks for a token after step 7.
 
+## 2a. Reload
+
 What a reload replaces (D36) — the config, the key and the policies — is one `Live`
 value (`src/lib.rs`) behind a lock in `AppState`. `front` takes the current `Arc<Live>`
 once and puts it in the request's extensions; `auth` and `forward` read it from there,
@@ -45,11 +47,18 @@ so a request sees one config from start to end, and a stream holds its `Live` un
 ends. `AppState::reload` swaps in a new `Live` and reconfigures the limiter in place
 (buckets kept by client name, capped at the new rate); the new `Live` keeps the running
 `[[listen]]` and `[log]`, which only a restart changes. The HTTP client and the
-timeouts are outside `Live` and never reload. The binary (`src/main.rs`) turns SIGHUP
-into the startup path — `config::load`, `key::load` — followed by `AppState::reload`;
-if loading fails, the running `Live` stays and the startup error text is logged at
-`error` (it names the file and the key, never key material). A task beside
-`axum::serve` waits for the signal and stops with the server.
+timeouts are outside `Live` and never reload.
+
+`AppState::reload_from_file` is what SIGHUP does: the startup path — `config::load`,
+`key::load` — then `AppState::reload`, logged (`config reloaded` at `info`, a `needs a
+restart` line at `warn` per table in `Reloaded::needs_restart`). If loading fails, the
+running `Live` stays and the startup error text is logged at `error`: it names the file
+and the config key, never key material. The binary (`src/main.rs`) installs the SIGHUP
+handler before serving (so a SIGHUP never ends valet) and calls `reload_from_file` from
+a task beside `axum::serve` that stops with the server. The reload rules are in § 4.
+
+The service units in `packaging/` (D37) run `valet --config <path>` and reload with
+SIGHUP: a launchd user agent `local.valet` and a systemd user unit.
 
 `pipeline::access_log`, the outermost layer, writes one line per request at `info`:
 method, path, origin, client, model, status, latency (S9). The client comes from a
@@ -134,6 +143,14 @@ error. These rules are enforced at load time
   8). `[log] format` picks the subscriber in `main`, after the config
   loads (errors before that go to stderr as plain text). `models` and `extras`
   also filter `/v1/models` (D32).
+- On SIGHUP (D36, § 2a) the file and the key are loaded and checked by these same
+  rules. `[[client]]`, `[cors]` and `[upstream]` (key included) apply to new requests;
+  `[[listen]]` and `[log]` keep their running values and a change to them is logged as
+  needing a restart; a file or key that fails to load changes nothing. With `key_env`
+  a reload re-reads the process environment, so the key stays the same; `key_file`
+  rotates it.
+- `hosts` may name `host.docker.internal:<port>` for Docker Desktop containers (D38);
+  it is never a default.
 
 ## 4a. The key
 
@@ -143,8 +160,10 @@ only way out is `bearer()`, a header value marked sensitive. Copies outside vale
 control remain: the process environment (`key_env`) and the bytes handed to `reqwest`.
 `tests/no_key_leak.rs` checks a response from every refusal and every endpoint (502, 504
 and an idle cut included; from M2 the client-origin, model and extra 403s, the proxy's
-429, a filtered `/v1/models` and its 502 `upstream_invalid_response`) and every
-`trace`-level log line for it, written in both log formats.
+429, a filtered `/v1/models` and its 502 `upstream_invalid_response`; from M3 a call
+through `Host: host.docker.internal:<port>`, a reload to another key and reloads that
+fail on the key or the config) and every `trace`-level log line for it, written in both
+log formats.
 
 ## 5. Decisions
 

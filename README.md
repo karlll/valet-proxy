@@ -10,13 +10,15 @@ job and can be taken back.
 It serves programs on the same machine and agents in a browser tab, such as
 [waos](https://waos.computer). It answers CORS for the browser origins you list.
 
-> **Status: M2.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
+> **Status: M3.** `POST /v1/chat/completions` and `POST /v1/responses`, streamed and
 > not, and `GET /v1/models`, with the Host, Origin, CORS and token checks, upstream time
 > limits and `valet token new`; per client: the origins its token may be used from, the
 > models and paid extras it may call (`/v1/models` shows only those), and a request
-> rate; an access log naming client and model, as text or JSON; `kill -HUP <pid>`
-> reloads the config file and the key without a restart. Not yet: service units (M3); listeners beyond loopback (M4);
-> the macOS Keychain as key source (later). See
+> rate; an access log naming client and model, as text or JSON. Clients, origins and
+> the key [reload on SIGHUP](#reloading-the-config) without a restart; valet
+> [runs as a service](#run-as-a-service) under launchd or systemd, and serves
+> [Docker Desktop containers](#from-a-docker-desktop-container). Not yet: listeners
+> beyond loopback (M4); the macOS Keychain as key source (later). See
 > [`docs/PLAN.md`](docs/PLAN.md). Coming from M1? See [Upgrading from M1](#upgrading-from-m1).
 
 ## Quick start
@@ -284,6 +286,34 @@ stream that stops without its final event (or a body cut short), and valet logs
 `upstream stream idle; cut`. OpenRouter's keep-alive comments count as activity, so a
 slow model that is still thinking is not cut. The limits are fixed for now.
 
+## Reloading the config
+
+After editing `valet.toml` or the key file, tell valet to read them again instead of
+restarting it:
+
+```sh
+kill -HUP <pid>                                  # valet run by hand
+launchctl kill SIGHUP gui/$(id -u)/local.valet   # launchd (see Run as a service)
+systemctl --user reload valet                    # systemd
+```
+
+valet reads and checks both exactly as at startup, then switches over:
+
+- **Takes effect at once, for new requests:** `[[client]]` tables (added, removed,
+  changed `models`, `extras`, `origins`, `requests_per_minute`), `[cors]`, `[upstream]`
+  and the key. A removed client's token gets 401 on its next request; a stream it
+  already has open runs to the end. Rate-limit counts carry over for clients that stay.
+- **Needs a restart:** `[[listen]]` and `[log]`. valet keeps the running ones and logs
+  `a change to [[listen]] needs a restart` (or `[log]`) at `warn`.
+- **A file that doesn't load** (invalid config, unreadable key file) changes nothing:
+  valet keeps serving with the config it has, and logs `reload failed` with the same
+  message startup would print. The log line names the file and the setting that is
+  wrong.
+
+The key reloads only from `key_file`. With `key_env`, valet reads its own environment
+again, which a running process can't change, so a reload keeps the same key; to rotate
+the key without a restart, use `key_file`.
+
 ## Run as a service
 
 valet can run in the background, started at login and restarted if it stops: a launchd
@@ -390,6 +420,8 @@ A page served from a loopback origin itself, such as the waos dev server on
 
 | What the client sees | Likely cause |
 |---|---|
+| `reload failed; keeping the running config` in valet's log | The edited config or key file doesn't load; the line names the file and the setting. valet still serves with the config it had. Fix the file and reload again |
+| `a change to [[listen]] needs a restart` (or `[log]`) in valet's log | Those tables don't reload; the rest of the file did. Restart valet for them to take effect |
 | Nothing answers on valet's port, valet run as a service | valet didn't start: its log (`~/Library/Logs/valet.log`, or `journalctl --user -u valet`) has the `valet: …` startup error, such as a config key that is wrong or a key file it can't read. `launchctl print gui/$(id -u)/local.valet` shows the last exit code |
 | Network error from a browser page, nothing in valet's log | Loopback network permission blocked, or the prompt is still open |
 | Network error from a browser page, `refused: preflight` in valet's log | The page sent a header not in `[cors].allow_headers` (the log names it) |

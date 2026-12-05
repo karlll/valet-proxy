@@ -142,9 +142,8 @@ async fn run() -> Result<(), String> {
     served
 }
 
-/// On SIGHUP, load the config file and the key as at startup and swap them in (F18,
-/// D36). A failed load changes nothing; its error is the startup error text, which
-/// names the file and the key but never holds key material (S1).
+/// On SIGHUP, reload the config file and the key (F18, D36):
+/// [`AppState::reload_from_file`], which logs the outcome; a failed load changes nothing.
 #[cfg(unix)]
 fn spawn_reload_on_sighup(
     path: PathBuf,
@@ -155,7 +154,7 @@ fn spawn_reload_on_sighup(
         signal(SignalKind::hangup()).map_err(|e| format!("cannot listen for SIGHUP: {e}"))?;
     Ok(Some(tokio::spawn(async move {
         while hups.recv().await.is_some() {
-            reload(&path, &state);
+            let _ = state.reload_from_file(&path);
         }
     })))
 }
@@ -166,42 +165,6 @@ fn spawn_reload_on_sighup(
     _state: AppState,
 ) -> Result<Option<tokio::task::JoinHandle<()>>, String> {
     Ok(None)
-}
-
-#[cfg(unix)]
-fn reload(path: &std::path::Path, state: &AppState) {
-    let loaded = config::load(path)
-        .map_err(|e| e.to_string())
-        .and_then(|config| {
-            let key = key::load(&config.upstream).map_err(|e| e.to_string())?;
-            Ok((config, key))
-        });
-    match loaded {
-        Ok((config, key)) => {
-            let origins = config.cors.origins.len();
-            let reloaded = state.reload(config, key);
-            tracing::info!(
-                config = %path.display(),
-                clients = reloaded.clients,
-                origins,
-                "config reloaded",
-            );
-            for table in reloaded.needs_restart {
-                let shown = if table == "listen" {
-                    "[[listen]]"
-                } else {
-                    "[log]"
-                };
-                tracing::warn!(
-                    table,
-                    "a change to {shown} needs a restart; the running one stays",
-                );
-            }
-        }
-        Err(error) => {
-            tracing::error!(%error, "reload failed; keeping the running config");
-        }
-    }
 }
 
 /// Resolve on Ctrl-C or SIGTERM.

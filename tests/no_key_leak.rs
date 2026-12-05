@@ -1,4 +1,4 @@
-//! M0 T7, extended in M1 and M2: the upstream key appears in no response (status
+//! M0 T7, extended in M1, M2 and M3: the upstream key appears in no response (status
 //! line, headers, body) and no log line, text or JSON, in any scenario valet serves.
 //! The fake upstream is the only place it may arrive.
 
@@ -11,6 +11,10 @@ use futures_util::StreamExt;
 use valet_proxy::upstream::Timeouts;
 
 const CHAT: &str = "/v1/chat/completions";
+
+/// The key a reload switches to (M3). It holds the same marker as [`TEST_KEY`], so
+/// [`leaks`] catches it too.
+const RELOAD_KEY: &str = "sk-or-v1-VALETTESTKEY-reloaded-fedcba9876543210";
 
 /// Fragments of the key: the whole of it, and a distinctive part, so a truncated or
 /// re-encoded copy is caught too.
@@ -258,6 +262,125 @@ async fn the_key_leaks_nowhere() {
             .is_some()
     );
 
+    // M3 T1: a Docker Desktop container's call, `Host: host.docker.internal:<port>`.
+    let up_docker = spawn_upstream(Reply::Json(200, r#"{"id":"ok","choices":[]}"#.into())).await;
+    let vd = spawn_valet(&ConfigBuilder {
+        base_url: up_docker.base_url(),
+        extra_hosts: vec!["host.docker.internal:{port}".into()],
+        ..ConfigBuilder::default()
+    })
+    .await;
+    let docker_host = format!("host.docker.internal:{}", vd.addr.port());
+    seen.push((
+        "200 docker host",
+        vd.send(
+            Req::post(CHAT, BODY)
+                .header("Host", &docker_host)
+                .bearer(TOKEN),
+        )
+        .await
+        .raw,
+    ));
+
+    // M3 T2–T3: reloads as SIGHUP runs them (`reload_from_file`), logged. One to a
+    // config whose `key_file` holds another key, then three that fail and keep it.
+    let up_reload = spawn_upstream(Reply::Json(200, r#"{"id":"ok","choices":[]}"#.into())).await;
+    let reload_builder = ConfigBuilder {
+        base_url: up_reload.base_url(),
+        ..ConfigBuilder::default()
+    };
+    let vr = spawn_valet(&reload_builder).await;
+    seen.push((
+        "200 before reload",
+        vr.send(Req::post(CHAT, BODY).bearer(TOKEN)).await.raw,
+    ));
+    let dir = std::env::temp_dir().join(format!("valet-leak-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write_key = |name: &str, content: &str, mode: u32| {
+        let path = dir.join(name);
+        std::fs::write(&path, content).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        path
+    };
+    // One config file per key file, so each case keeps its own.
+    let write_config = |key_path: &std::path::Path| {
+        let path = key_path.with_extension("toml");
+        let text = ConfigBuilder {
+            key: format!("key_file = {:?}", key_path.display().to_string()),
+            ..reload_builder.clone()
+        }
+        .text(vr.addr);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let good = write_config(&write_key("good.key", &format!("{RELOAD_KEY}\n"), 0o600));
+    let reloaded = vr.state.reload_from_file(&good);
+    assert!(reloaded.is_ok(), "{reloaded:?}");
+    seen.push((
+        "200 after reload",
+        vr.send(Req::post(CHAT, BODY).bearer(TOKEN)).await.raw,
+    ));
+
+    // (case, config path, a fragment its error must have: the right failure was hit)
+    let mut failed: Vec<(&str, std::path::PathBuf, &str)> = vec![(
+        "key not header-safe",
+        write_config(&write_key(
+            "bad.key",
+            &format!("{TEST_KEY}\u{1}{RELOAD_KEY}"),
+            0o600,
+        )),
+        "cannot be sent in an HTTP header",
+    )];
+    #[cfg(unix)]
+    failed.push((
+        "key file readable by others",
+        write_config(&write_key("open.key", RELOAD_KEY, 0o644)),
+        "must not be readable by group or others",
+    ));
+    let invalid = dir.join("invalid.toml");
+    std::fs::write(
+        &invalid,
+        reload_builder
+            .text(vr.addr)
+            .replace(TOKEN_SHA256, "not-a-hash"),
+    )
+    .unwrap();
+    failed.push(("invalid config", invalid, "client[0].token_sha256"));
+    for (name, path, expected) in &failed {
+        let err = vr
+            .state
+            .reload_from_file(path)
+            .expect_err("a reload that cannot load fails");
+        assert!(err.contains(expected), "{name}: {err}");
+        assert!(!leaks(err.as_bytes()), "{name}: {err}");
+    }
+    let failed_reloads = failed.len();
+    seen.push((
+        "200 after failed reloads",
+        vr.send(Req::post(CHAT, BODY).bearer(TOKEN)).await.raw,
+    ));
+    std::fs::remove_dir_all(&dir).ok();
+    // The first request used the startup key, every later one the reloaded key.
+    let keys: Vec<String> = up_reload
+        .received()
+        .iter()
+        .map(|r| r.header("authorization").unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            format!("Bearer {TEST_KEY}"),
+            format!("Bearer {RELOAD_KEY}"),
+            format!("Bearer {RELOAD_KEY}"),
+        ]
+    );
+
     // The scenarios really ran, and the key really was in play.
     let statuses: Vec<String> = seen
         .iter()
@@ -293,7 +416,7 @@ async fn the_key_leaks_nowhere() {
         "{listed}"
     );
     for up in [
-        &up_ok, &up_list, &up_429, &up_slow, &up_stall, &up_sse, &up_cut,
+        &up_ok, &up_list, &up_429, &up_slow, &up_stall, &up_sse, &up_cut, &up_docker,
     ] {
         let got = up.received();
         assert!(!got.is_empty());
@@ -320,6 +443,10 @@ async fn the_key_leaks_nowhere() {
         json_lines > 50 && text_lines > 50,
         "logs were not captured at trace level in both formats ({text_lines} text, {json_lines} JSON):\n{log}"
     );
+    // Each reload was logged in both formats: one success, `failed.len()` failures.
+    let count = |needle: &str| log.lines().filter(|l| l.contains(needle)).count();
+    assert_eq!(count("config reloaded"), 2, "{log}");
+    assert_eq!(count("reload failed"), 2 * failed_reloads, "{log}");
     for line in log.lines() {
         assert!(!leaks(line.as_bytes()), "log line leaks the key: {line}");
     }
