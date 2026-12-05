@@ -3,8 +3,9 @@ id: "c1079452-e53f-4e1d-bfbc-e00717bae2cf"
 number: 25
 title: "M3: Docker Desktop through host.docker.internal"
 createdAt: "2026-12-05T09:56:56.604315Z"
-updatedAt: "2026-12-05T09:56:56.604315Z"
-assignees: []
+updatedAt: "2026-12-05T09:59:26.863350Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "config"
@@ -40,6 +41,14 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 ## Acceptance Criteria
 
-- [ ] The config test and the two `tests/host_origin.rs` cases pass.
-- [ ] The README's Docker example config loads (a config test, as for the quick start).
-- [ ] Standard gates pass.
+- [x] The config test and the two `tests/host_origin.rs` cases pass.
+- [x] The README's Docker example config loads (a config test, as for the quick start).
+- [x] Standard gates pass.
+
+## Implementation notes
+
+- `README.md`: new section "From a Docker Desktop container" after "6. Call it" (`hosts` entry, a `container` client without origins, curl and SDK base URL, why not `127.0.0.1` or a mounted socket); the 421 row in "When something doesn't work" points to it.
+- `src/config.rs`: `docker_host_validates_alongside_loopback` (mixed case in, lowercase out) and `readme_docker_example_loads` (the README's `[[listen]]` replaces the quick start's, its client is appended).
+- `tests/common/mod.rs`: `ConfigBuilder::extra_hosts`, with `{port}` replaced by the ephemeral port.
+- `tests/host_origin.rs`: `docker_host_in_hosts_reaches_the_token_check_and_upstream` (401 without token, 200 and one upstream call with it) and `docker_host_not_in_hosts_is_421` (nothing reaches upstream).
+- No code change in `src/` beyond tests: validation already accepted and lowercased the name.

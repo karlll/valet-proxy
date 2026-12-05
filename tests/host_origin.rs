@@ -1,4 +1,5 @@
-//! M0 T3: the Host and Origin checks, error format and CORS headers on responses.
+//! M0 T3: the Host and Origin checks, error format and CORS headers on responses; M3 T1:
+//! a Docker Desktop container's `host.docker.internal` as an accepted Host.
 
 mod common;
 
@@ -123,4 +124,56 @@ async fn chat_route_forwards_after_the_checks() {
         .send(Req::post("/v1/chat/completions", BODY).bearer(TOKEN))
         .await;
     assert_eq!(r.status, 502);
+}
+
+/// The Host a Docker Desktop container sends when it calls valet on the Mac (S3, D38).
+fn docker_host(v: &TestValet) -> String {
+    format!("host.docker.internal:{}", v.addr.port())
+}
+
+fn with_docker_host(base_url: String) -> ConfigBuilder {
+    ConfigBuilder {
+        extra_hosts: vec!["host.docker.internal:{port}".into()],
+        base_url,
+        ..ConfigBuilder::default()
+    }
+}
+
+#[tokio::test]
+async fn docker_host_in_hosts_reaches_the_token_check_and_upstream() {
+    let up = spawn_upstream(Reply::Json(200, r#"{"id":"x"}"#.into())).await;
+    let v = spawn_valet(&with_docker_host(up.base_url())).await;
+    let host = docker_host(&v);
+
+    let r = v
+        .send(Req::post("/v1/chat/completions", BODY).header("Host", &host))
+        .await;
+    assert_eq!(r.status, 401, "{}", r.text());
+    assert_eq!(r.error_code(), "invalid_api_key");
+
+    let r = v
+        .send(
+            Req::post("/v1/chat/completions", BODY)
+                .header("Host", &host)
+                .bearer(TOKEN),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(up.received().len(), 1);
+}
+
+#[tokio::test]
+async fn docker_host_not_in_hosts_is_421() {
+    let up = spawn_upstream(Reply::Json(200, r#"{"id":"x"}"#.into())).await;
+    let v = spawn_valet_with(&up).await;
+    let r = v
+        .send(
+            Req::post("/v1/chat/completions", BODY)
+                .header("Host", &docker_host(&v))
+                .bearer(TOKEN),
+        )
+        .await;
+    assert_eq!(r.status, 421);
+    assert_eq!(r.error_code(), "misdirected_host");
+    assert!(up.received().is_empty());
 }

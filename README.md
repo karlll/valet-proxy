@@ -188,6 +188,43 @@ fetch -X POST -H 'Authorization: Bearer <token>' -H 'Content-Type: application/j
   http://127.0.0.1:8080/v1/chat/completions
 ```
 
+### From a Docker Desktop container
+
+Docker Desktop forwards `host.docker.internal` to your Mac's `127.0.0.1`, so a container
+reaches the listener valet already has. valet answers that name with 421 until you add
+it to the accepted `Host` values, with the same port, and restart valet:
+
+```toml
+[[listen]]
+address = "127.0.0.1:8080"
+hosts = ["127.0.0.1:8080", "host.docker.internal:8080"]
+
+# A client for containers: no origins, since a container is not a browser and sends no Origin.
+[[client]]
+name = "container"
+token_sha256 = "…"
+models = ["anthropic/claude-haiku-*"]
+```
+
+Then, from inside the container:
+
+```sh
+curl -N http://host.docker.internal:8080/v1/chat/completions \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"model":"<model id>","stream":true,"messages":[{"role":"user","content":"Hello"}]}'
+```
+
+An OpenAI SDK in the container takes `http://host.docker.internal:8080/v1` as its base
+URL.
+
+- Not `127.0.0.1`: inside a container that is the container itself, not your Mac.
+- Not a Unix socket mounted into the container: Docker Desktop shares the socket file,
+  but a connection through it doesn't reach the Mac.
+- Every container on this Mac can then reach valet, but each still needs a token. Give
+  containers their own client, so you can revoke it without touching the others.
+  `.internal` names are private, so listing this one doesn't let a public web page reach
+  valet.
+
 ### The endpoints
 
 | Endpoint | Notes |
@@ -276,7 +313,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 | Network error from a browser page, nothing in valet's log | Loopback network permission blocked, or the prompt is still open |
 | Network error from a browser page, `refused: preflight` in valet's log | The page sent a header not in `[cors].allow_headers` (the log names it) |
 | Network error, `refused: Origin not allowed` in valet's log | The page's origin isn't in `[cors].origins`, exactly as written (scheme, host, port, no trailing slash) |
-| 421 `misdirected_host` | The client used another name for valet, such as `localhost`; the message names the address to use |
+| 421 `misdirected_host` | The client used another name for valet, such as `localhost`; the message names the address to use. From a Docker container: `host.docker.internal:<port>` is not in `[[listen]].hosts` (see [From a Docker Desktop container](#from-a-docker-desktop-container)) |
 | 401 `invalid_api_key` | Wrong or missing token, or its hash isn't in the config |
 | 403 `model_not_allowed` | The request names no model, or a model (in `model` or `models`) outside the client's `models` |
 | 403 `extra_not_allowed` | A suffix, plugin, tool type or `web_search_options` the client's `extras` don't allow; the message names the entry to add |

@@ -36,6 +36,9 @@ pub const DEV: &str = "http://localhost:5173";
 /// validation as a real one.
 #[derive(Clone)]
 pub struct ConfigBuilder {
+    /// `Host` values accepted besides the listen address itself; `{port}` is replaced
+    /// by the listener's port (e.g. `host.docker.internal:{port}`).
+    pub extra_hosts: Vec<String>,
     pub origins: Vec<String>,
     pub base_url: String,
     /// Extra raw TOML lines in the `[upstream]` table (e.g. `title = "x"`).
@@ -53,6 +56,7 @@ pub struct ConfigBuilder {
 impl Default for ConfigBuilder {
     fn default() -> Self {
         ConfigBuilder {
+            extra_hosts: Vec::new(),
             origins: vec![WAOS.into(), DEV.into()],
             // Nothing listens on the discard port: a request that gets this far ends in
             // a quick 502, and no test ever reaches the real OpenRouter.
@@ -73,11 +77,20 @@ impl ConfigBuilder {
             .map(|o| format!("{o:?}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let hosts = std::iter::once(addr.to_string())
+            .chain(
+                self.extra_hosts
+                    .iter()
+                    .map(|h| h.replace("{port}", &addr.port().to_string())),
+            )
+            .map(|h| format!("{h:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let text = format!(
             r#"
 [[listen]]
 address = "{addr}"
-hosts = ["{addr}"]
+hosts = [{hosts}]
 
 [upstream]
 base_url = "{base_url}"

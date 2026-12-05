@@ -603,6 +603,47 @@ models = ["*"]
         assert_eq!(waos.requests_per_minute, 20);
     }
 
+    /// A Docker Desktop container's `host.docker.internal` is accepted next to the
+    /// loopback address (D38), and stored lowercase.
+    #[test]
+    fn docker_host_validates_alongside_loopback() {
+        let text = VALID.replace(
+            "hosts = [\"127.0.0.1:8080\"]",
+            "hosts = [\"127.0.0.1:8080\", \"Host.Docker.Internal:8080\"]",
+        );
+        let c = validated(&text).unwrap();
+        assert_eq!(
+            c.listen[0].hosts,
+            ["127.0.0.1:8080", "host.docker.internal:8080"]
+        );
+    }
+
+    /// README.md's Docker Desktop example loads: its `[[listen]]` in place of the quick
+    /// start's, and its client added.
+    #[test]
+    fn readme_docker_example_loads() {
+        let readme = include_str!("../README.md");
+        let fill = |t: &str| t.replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
+        let quick = readme.find("```toml\n[[listen]]").unwrap() + 8;
+        let quick = &readme[quick..quick + readme[quick..].find("```").unwrap()];
+        let rest = &quick[quick.find("[upstream]").unwrap()..];
+        let start = readme
+            .find("```toml\n[[listen]]\naddress = \"127.0.0.1:8080\"\nhosts = [\"127.0.0.1:8080\", \"host.docker.internal:8080\"]")
+            .expect("README has the Docker example")
+            + 8;
+        let docker = &readme[start..start + readme[start..].find("```").unwrap()];
+        let split = docker.find("[[client]]").unwrap();
+        let (listen, client) = docker.split_at(split);
+        let c = validated(&fill(&format!("{listen}{rest}{client}"))).unwrap();
+        assert_eq!(
+            c.listen[0].hosts,
+            ["127.0.0.1:8080", "host.docker.internal:8080"]
+        );
+        let container = c.client.last().unwrap();
+        assert_eq!(container.name, "container");
+        assert!(container.origins.is_empty());
+    }
+
     #[test]
     fn cors_section_may_be_omitted() {
         let text = VALID.replace(
