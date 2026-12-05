@@ -440,10 +440,9 @@ raises the minor version, a fix the patch version.
 `valet --version` prints the version you run. What changed in each version is in
 [`CHANGELOG.md`](CHANGELOG.md).
 
-## Documentation
+## Changelog
 
-- [`docs/PRD.md`](docs/PRD.md): goals, requirements, threat model
-- [`docs/architecture.md`](docs/architecture.md): the design and every settled decision
+See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 
