@@ -1,0 +1,11 @@
+# Redocly CLI: `npx @redocly/cli lint` (no arguments) lints docs/openapi.json (#34).
+extends:
+  - recommended
+
+apis:
+  valet:
+    root: docs/openapi.json
+    rules:
+      # components.responses.NotFound is unused on purpose: 404 is for paths and methods
+      # the spec does not list, so no operation can reference it. tests/openapi.rs reads it.
+      no-unused-components: off
