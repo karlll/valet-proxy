@@ -7,6 +7,11 @@ the version covers.
 
 ## [Unreleased]
 
+### Added
+
+- `docs/openapi.json`: an OpenAPI 3.1 description of valet's three endpoints, its
+  error codes and rate-limit headers, for generating clients and API references.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

@@ -1,0 +1,322 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "valet",
+    "version": "1",
+    "summary": "A local proxy that lets agents call OpenRouter without holding the OpenRouter key.",
+    "description": "valet serves three endpoints of OpenRouter's OpenAI-compatible API. A client sends its proxy token as the bearer token; valet checks the request, swaps the token for the OpenRouter key and forwards the call.\n\n**Bodies are OpenRouter's.** Request and response bodies pass through unchanged, except the `GET /models` list, which valet filters to the models the token may call. This document names only the fields valet itself checks; for the rest see OpenRouter's API reference. Any status not listed under an operation, and a listed status without valet's error codes, is OpenRouter's answer, passed on as is.\n\n**valet's own errors** use OpenAI's error format, `{\"error\": {\"message\", \"type\", \"code\"}}`, with the codes listed per status below. A path or method valet does not serve gets 404 `not_found` (see `components.responses.NotFound`). A browser `OPTIONS` preflight is answered with 204 for an allowed origin and 403 with no CORS headers otherwise.\n\n`info.version` is this document's own revision; `valet --version` gives valet's.",
+    "license": { "name": "MIT", "identifier": "MIT" }
+  },
+  "externalDocs": {
+    "description": "OpenRouter API reference (request and response bodies)",
+    "url": "https://openrouter.ai/docs/api-reference/overview"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080/v1",
+      "description": "The default listener. Other listeners are set with [[listen]] in valet.toml."
+    }
+  ],
+  "security": [{ "proxyToken": [] }],
+  "paths": {
+    "/chat/completions": {
+      "post": {
+        "operationId": "createChatCompletion",
+        "summary": "Chat completion, streamed or not",
+        "description": "Forwarded to OpenRouter's `/chat/completions`. With `\"stream\": true` the answer is server-sent events, streamed back as OpenRouter sends them.",
+        "requestBody": { "$ref": "#/components/requestBodies/Completion" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Completion" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/ForbiddenWithBody" },
+          "413": { "$ref": "#/components/responses/BodyTooLarge" },
+          "421": { "$ref": "#/components/responses/MisdirectedHost" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "502": { "$ref": "#/components/responses/UpstreamUnreachable" },
+          "504": { "$ref": "#/components/responses/UpstreamTimeout" },
+          "default": { "$ref": "#/components/responses/Upstream" }
+        }
+      }
+    },
+    "/responses": {
+      "post": {
+        "operationId": "createResponse",
+        "summary": "OpenAI Responses API, streamed or not",
+        "description": "Forwarded to OpenRouter's `/responses`. OpenRouter's Responses API is stateless: send the whole conversation in `input` each time. `previous_response_id` and `store: true` get a 400 from OpenRouter, passed on as is.",
+        "requestBody": { "$ref": "#/components/requestBodies/Completion" },
+        "responses": {
+          "200": { "$ref": "#/components/responses/Completion" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/ForbiddenWithBody" },
+          "413": { "$ref": "#/components/responses/BodyTooLarge" },
+          "421": { "$ref": "#/components/responses/MisdirectedHost" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "502": { "$ref": "#/components/responses/UpstreamUnreachable" },
+          "504": { "$ref": "#/components/responses/UpstreamTimeout" },
+          "default": { "$ref": "#/components/responses/Upstream" }
+        }
+      }
+    },
+    "/models": {
+      "get": {
+        "operationId": "listModels",
+        "summary": "The models this token may call",
+        "description": "OpenRouter's model list with `data` reduced to the models the token's client may call (its `models` patterns, and suffixes its `extras` allow). Other fields are kept. The query string is passed on to OpenRouter.",
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "description": "An example of OpenRouter's query parameters; valet passes the whole query string on unchanged.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The filtered model list.",
+            "headers": {
+              "x-ratelimit-remaining": { "$ref": "#/components/headers/RateLimitRemaining" },
+              "x-ratelimit-reset": { "$ref": "#/components/headers/RateLimitReset" }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ModelList" } }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "421": { "$ref": "#/components/responses/MisdirectedHost" },
+          "429": { "$ref": "#/components/responses/RateLimited" },
+          "502": { "$ref": "#/components/responses/ModelsUpstreamError" },
+          "504": { "$ref": "#/components/responses/UpstreamTimeout" },
+          "default": { "$ref": "#/components/responses/Upstream" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "proxyToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A valet proxy token (`valet_…`), made with `valet token new`. Never the OpenRouter key. In the OpenAI SDKs it is the `api_key`."
+      }
+    },
+    "requestBodies": {
+      "Completion": {
+        "required": true,
+        "description": "OpenRouter's request body, at most 4 MiB, a JSON object. valet checks `model`, `models`, model suffixes, `plugins`, `web_search_options` and `tools[].type` against the client's policy; every other field passes through.",
+        "content": {
+          "application/json": { "schema": { "$ref": "#/components/schemas/CompletionRequest" } }
+        }
+      }
+    },
+    "headers": {
+      "RateLimitRemaining": {
+        "description": "Requests this token may still make now (valet's per-client limit, not OpenRouter's).",
+        "schema": { "type": "integer", "minimum": 0 }
+      },
+      "RateLimitReset": {
+        "description": "Seconds until the token's bucket is full again.",
+        "schema": { "type": "integer", "minimum": 0 }
+      },
+      "RetryAfter": {
+        "description": "Seconds to wait before the next request.",
+        "schema": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "responses": {
+      "Completion": {
+        "description": "OpenRouter's answer, streamed back unchanged.",
+        "headers": {
+          "x-ratelimit-remaining": { "$ref": "#/components/headers/RateLimitRemaining" },
+          "x-ratelimit-reset": { "$ref": "#/components/headers/RateLimitReset" }
+        },
+        "content": {
+          "application/json": { "schema": { "$ref": "#/components/schemas/UpstreamBody" } },
+          "text/event-stream": {
+            "schema": { "type": "string", "description": "Server-sent events, as OpenRouter sends them." }
+          }
+        }
+      },
+      "Upstream": {
+        "description": "Any other status is OpenRouter's answer, passed on unchanged (for example 402 when the key is out of credit).",
+        "headers": {
+          "x-ratelimit-remaining": { "$ref": "#/components/headers/RateLimitRemaining" },
+          "x-ratelimit-reset": { "$ref": "#/components/headers/RateLimitReset" }
+        },
+        "content": {
+          "application/json": { "schema": { "$ref": "#/components/schemas/UpstreamBody" } }
+        }
+      },
+      "BadRequest": {
+        "description": "valet: the body is not a JSON object (`invalid_json`), could not be read (`invalid_body`), or a field valet checks has the wrong shape (`invalid_request`). A 400 without these codes is OpenRouter's.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["invalid_json", "invalid_body", "invalid_request"]
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "valet: the proxy token is missing, malformed or unknown.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["invalid_api_key"]
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "valet: the request's `Origin` is not allowed, either for valet as a whole (no CORS headers) or for this token's client.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["origin_not_allowed"]
+          }
+        }
+      },
+      "ForbiddenWithBody": {
+        "description": "valet: the `Origin` is not allowed (`origin_not_allowed`); the body names no `model`, or a model in `model` or `models` is outside the client's allowlist (`model_not_allowed`); or it asks for a paid extra the client's `extras` does not allow, such as a model suffix, `plugins`, `web_search_options` or a non-`function` tool (`extra_not_allowed`).",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["origin_not_allowed", "model_not_allowed", "extra_not_allowed"]
+          }
+        }
+      },
+      "NotFound": {
+        "description": "valet: no such endpoint. Any path or method not in this document.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["not_found"]
+          }
+        }
+      },
+      "BodyTooLarge": {
+        "description": "valet: the request body is over 4 MiB.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["body_too_large"]
+          }
+        }
+      },
+      "MisdirectedHost": {
+        "description": "valet: the `Host` header is not one the listener accepts; the message names the address to use.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["misdirected_host"]
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "valet: this token's rate limit is used up. A 429 without this code is OpenRouter's.",
+        "headers": {
+          "retry-after": { "$ref": "#/components/headers/RetryAfter" },
+          "x-ratelimit-remaining": { "$ref": "#/components/headers/RateLimitRemaining" },
+          "x-ratelimit-reset": { "$ref": "#/components/headers/RateLimitReset" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["rate_limit_exceeded"]
+          }
+        }
+      },
+      "UpstreamUnreachable": {
+        "description": "valet: OpenRouter could not be reached within 10 s, or failed before sending a response. A 502 without this code is OpenRouter's.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["upstream_unreachable"]
+          }
+        }
+      },
+      "ModelsUpstreamError": {
+        "description": "valet: OpenRouter could not be reached (`upstream_unreachable`), or its model list was not a JSON object with a `data` array, could not be read, or was over 16 MiB (`upstream_invalid_response`).",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["upstream_unreachable", "upstream_invalid_response"]
+          }
+        }
+      },
+      "UpstreamTimeout": {
+        "description": "valet: OpenRouter sent no response headers within 600 s.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" },
+            "x-valet-codes": ["upstream_timeout"]
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "An error valet itself returns, in OpenAI's format. The body ends with a newline.",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["message", "type", "code"],
+            "properties": {
+              "message": { "type": "string", "description": "Human-readable; may change between versions." },
+              "type": {
+                "type": "string",
+                "description": "OpenAI's error type.",
+                "enum": ["invalid_request_error", "authentication_error", "permission_error", "requests", "api_error"]
+              },
+              "code": {
+                "type": "string",
+                "description": "A stable valet code; the ones each status can carry are listed with it (`x-valet-codes`)."
+              }
+            }
+          }
+        }
+      },
+      "CompletionRequest": {
+        "type": "object",
+        "description": "OpenRouter's request body. Only the fields valet checks are named here.",
+        "required": ["model"],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "An OpenRouter model id, such as `openai/gpt-4o-mini`, that the token's client may call. Required: without it OpenRouter would use the account's default model.",
+            "examples": ["openai/gpt-4o-mini"]
+          },
+          "models": {
+            "type": "array",
+            "description": "OpenRouter's fallback models; every entry must be allowed for the client.",
+            "items": { "type": "string" }
+          },
+          "stream": { "type": "boolean", "description": "Server-sent events when true." }
+        },
+        "additionalProperties": true
+      },
+      "UpstreamBody": {
+        "description": "A body from OpenRouter, passed through unchanged. See OpenRouter's API reference."
+      },
+      "ModelList": {
+        "type": "object",
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id"],
+              "properties": { "id": { "type": "string" } },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

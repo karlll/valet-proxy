@@ -273,6 +273,13 @@ curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $TOKEN"
 Every endpoint needs the token. Request and response bodies pass through unchanged,
 except the `/v1/models` list, which valet filters.
 
+`docs/openapi.json` describes these three endpoints as an OpenAPI 3.1 document: the
+token, every error valet itself returns (status, `code`) and the rate-limit headers.
+Bodies are OpenRouter's, so it names only the fields valet checks (`model`, `models`)
+and links to OpenRouter's API reference for the rest. A client generated from it gets
+exactly the three operations valet serves; one generated from OpenAI's spec also gets
+many that valet answers with 404.
+
 ### OpenAI SDKs
 
 Set the base URL to `http://127.0.0.1:8080/v1` and the API key to the proxy token:
