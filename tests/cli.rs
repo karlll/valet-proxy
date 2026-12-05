@@ -1,4 +1,4 @@
-//! The `valet` binary's command line (M0 T1; `valet token new`, M1 T5; log format, M2 T6).
+//! The `valet` binary's command line (M0 T1; `valet token new`, M1 T5; log format, M2 T6; `--version`, D40).
 
 mod common;
 
@@ -61,6 +61,21 @@ fn help_exits_0() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("--config"), "{stdout}");
     assert!(stdout.contains("token new <name>"), "{stdout}");
+}
+
+/// D40: the version comes from `Cargo.toml` only.
+#[test]
+fn version_prints_the_crate_version() {
+    for flag in ["-V", "--version"] {
+        let out = valet().arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.trim_end(),
+            format!("valet {}", env!("CARGO_PKG_VERSION")),
+            "{flag}"
+        );
+    }
 }
 
 /// Fail closed (S10): a valid config whose key cannot be read stops startup.

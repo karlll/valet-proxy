@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to valet are written here, in the form of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project follows
+[semantic versioning](https://semver.org/); see D40 in `docs/architecture.md` for what
+the version covers.
+
+## [Unreleased]
+
+### Added
+
+- A local proxy for OpenRouter's OpenAI-compatible API: clients hold a revocable proxy
+  token, valet swaps it for the OpenRouter key, which never leaves the valet process.
+  Listens on `127.0.0.1:8080` by default; the key comes from an environment variable or
+  a file, and valet does not start without it.
+- Endpoints `POST /v1/chat/completions` and `POST /v1/responses`, streamed and not,
+  passed through unchanged; `GET /v1/models`, filtered to the models the token may call.
+- Request checks: `Host` (421 for a name valet doesn't know), `Origin` and CORS for the
+  browser origins listed in `[cors].origins`, and the token (401).
+- Per client, in `[[client]]`: `origins` the token may be used from (a local program's
+  token is refused from a web page, and the reverse), `models` it may call, paid
+  `extras` it may use (web search, `:nitro`, plugins, built-in tools), and
+  `requests_per_minute` (429 with `retry-after`, and `x-ratelimit-*` headers).
+- Upstream time limits: 10 s to connect (502), 600 s for the response to start (504),
+  and a stream silent for 120 s is cut.
+- An access log line per request naming client and model, as text or JSON
+  (`[log] format`); tokens, the key and request and response bodies are never logged.
+- `valet token new <name>` makes a token and prints the `[[client]]` block for it.
+- Reload on SIGHUP: clients, CORS origins, upstream settings and the key file take
+  effect without a restart; a config that doesn't load leaves the running one in place.
+- Service files for a launchd user agent (macOS) and a systemd user unit (Linux).
+- Docker Desktop containers reach valet as `host.docker.internal` once that name is in
+  `[[listen]].hosts`.
+- A key pasted into the config instead of a variable name or file path is refused, and
+  never repeated in the error.
+- `valet --version` (`-V`).
+
+[Unreleased]: https://github.com/karlll/valet-proxy/commits/main

@@ -1,0 +1,32 @@
+# cargo-release (D40): `cargo release <patch|minor|major|x.y.z>` is a dry run;
+# add `--execute` to bump Cargo.toml and Cargo.lock, date the changelog, commit and tag.
+# It neither pushes nor publishes; those are done by hand.
+tag-name = "v{{version}}"
+publish = false
+push = false
+allow-branch = ["main"]
+pre-release-commit-message = "Release {{version}}"
+
+# "Unreleased" becomes the new version, with a fresh empty "Unreleased" above it.
+[[pre-release-replacements]]
+file = "CHANGELOG.md"
+search = "## \\[Unreleased\\]"
+replace = "## [Unreleased]\n\n## [{{version}}] - {{date}}"
+exactly = 1
+
+# The link references. Exactly one of the next two matches; this order matters, since
+# the second writes a line the first would match.
+#
+# Every release after the first: compare the previous tag with the new one.
+[[pre-release-replacements]]
+file = "CHANGELOG.md"
+search = "\\[Unreleased\\]: https://github.com/karlll/valet-proxy/compare/(v[0-9A-Za-z.+-]+)\\.\\.\\.HEAD"
+replace = "[Unreleased]: https://github.com/karlll/valet-proxy/compare/{{tag_name}}...HEAD\n[{{version}}]: https://github.com/karlll/valet-proxy/compare/$1...{{tag_name}}"
+min = 0
+
+# The first release: no earlier tag to compare with, so its link is the tag's tree.
+[[pre-release-replacements]]
+file = "CHANGELOG.md"
+search = "\\[Unreleased\\]: https://github.com/karlll/valet-proxy/commits/main"
+replace = "[Unreleased]: https://github.com/karlll/valet-proxy/compare/{{tag_name}}...HEAD\n[{{version}}]: https://github.com/karlll/valet-proxy/tree/{{tag_name}}"
+min = 0

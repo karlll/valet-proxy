@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["openrouter", "proxy", "llm", "openai", "api-key"]
 categories = ["command-line-utilities", "web-programming::http-server"]
 # Plan choice 7: only what builds the crate; docs, tasks, tests, spikes and scripts stay out.
-include = ["src/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["src/**", "Cargo.toml", "Cargo.lock", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [[bin]]
 name = "valet"

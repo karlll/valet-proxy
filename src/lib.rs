@@ -2,6 +2,10 @@
 //! OpenAI-compatible API without holding the OpenRouter key.
 //!
 //! The design is in `docs/architecture.md`; the current milestone plan in `docs/plans/`.
+//!
+//! This library exists to build the `valet` binary and its tests. Its API is internal:
+//! it is not covered by the crate's semantic versioning (D40), which covers the command
+//! line, the config format, the HTTP behaviour and the JSON log fields.
 
 pub mod config;
 pub mod cors;

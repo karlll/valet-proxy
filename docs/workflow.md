@@ -8,7 +8,7 @@ The workflow exists because an agent starts every session with no memory. Everyt
 
 ## 1. The documents
 
-All documentation lives in `docs/`. At the repository root, only `README.md` and `CLAUDE.md` (the agent's entry point).
+All documentation lives in `docs/`. At the repository root, only `README.md`, `CHANGELOG.md` and `CLAUDE.md` (the agent's entry point).
 
 | Document                                              | Holds                                                                                                        | Changes                               |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
@@ -101,7 +101,7 @@ Expected output, a session transcript, a file layout.
 1. Read the card and the linked plan section.
 2. Claim it on the board (`ongoing`, assigned to the agent).
 3. Implement in **small steps; each step builds and passes the tests.** Run the full gates (build, tests, linter, formatter, generated-code checks) before calling anything finished.
-4. Update the reader documentation **in the same change** as any code that makes it outdated.
+4. Update the reader documentation **in the same change** as any code that makes it outdated. A user-visible change also gets a line under `## [Unreleased]` in `CHANGELOG.md`, in the same commit.
 5. **Hand checks:** the agent does not drive a GUI to verify its own work. It writes a numbered verification script for the person, with:
    - exact steps;
    - the expected outcome of each step;
@@ -120,6 +120,10 @@ Not everything fits a milestone. A demo finds a bug, a review finds a weakness, 
 - **Reviews** (security, privacy, performance) produce a findings document: an ID per finding, its severity, and the task that fixes it. When a task closes a finding, the finding gets a dated *Fixed* line.
 - **Decisions** made in standalone tasks still go into the decisions table. If the task changes an interface, it is blocked on the person's choice, and the card says so with a recommendation.
 - **Small discoveries** during other work ("the shell does not support `VAR=x cmd`") get their own card at once, linked to related ones, rather than growing the current task.
+
+### Releasing
+
+The version is written only in `Cargo.toml` and follows semantic versioning (D40). A release is `cargo release <patch|minor|major|x.y.z>`, first as a dry run, then with `--execute`: it bumps `Cargo.toml` and `Cargo.lock`, turns "Unreleased" in `CHANGELOG.md` into the version and date, commits `Release x.y.z` and tags `vx.y.z`, as configured in `release.toml`. It neither pushes nor publishes; pushing the tag and `cargo publish` are the person's. `tests/changelog.rs` fails when `Cargo.toml` names a version the changelog has no section for.
 
 ## 6. Why it works
 

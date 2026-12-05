@@ -18,11 +18,13 @@ Commands:
 
 Options:
   --config <path>   config file (default: ~/.config/valet/valet.toml)
-  -h, --help        show this help";
+  -h, --help        show this help
+  -V, --version     show the version";
 
 /// Parsed command line.
 enum Command {
     Help,
+    Version,
     Serve { config: Option<PathBuf> },
     TokenNew { name: String },
 }
@@ -37,6 +39,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         first = false;
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
+            "-V" | "--version" => return Ok(Command::Version),
             "--config" => {
                 let path = args.next().ok_or("--config needs a path")?;
                 config = Some(PathBuf::from(path));
@@ -97,6 +100,10 @@ async fn run() -> Result<(), String> {
     let config_arg = match parse_args(std::env::args().skip(1))? {
         Command::Help => {
             println!("{USAGE}");
+            return Ok(());
+        }
+        Command::Version => {
+            println!("valet {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Command::TokenNew { name } => {

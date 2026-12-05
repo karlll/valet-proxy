@@ -429,6 +429,17 @@ A page served from a loopback origin itself, such as the waos dev server on
 | 504 `upstream_timeout` | OpenRouter sent no response within 600 s |
 | A stream stops mid-response, `upstream stream idle; cut` in valet's log | OpenRouter sent nothing for 120 s, so valet closed the connection |
 
+## Versions
+
+valet follows [semantic versioning](https://semver.org/). The version covers what you
+use: the command line, the `valet.toml` format, the HTTP behaviour (endpoints, status
+and error codes) and the fields of the JSON log. The Rust library in the crate is
+internal to the binary and not covered. Before 1.0, a breaking change or a new feature
+raises the minor version, a fix the patch version.
+
+`valet --version` prints the version you run. What changed in each version is in
+[`CHANGELOG.md`](CHANGELOG.md).
+
 ## Documentation
 
 - [`docs/PRD.md`](docs/PRD.md): goals, requirements, threat model

@@ -9,7 +9,8 @@ listens on `127.0.0.1:8080` by default and answers CORS for configured browser o
 
 ## Document map
 
-All documentation lives in `docs/`. At the root, only `README.md` and this file.
+All documentation lives in `docs/`. At the root, only `README.md`, `CHANGELOG.md` and this
+file.
 
 | Document | Holds |
 |---|---|
@@ -47,7 +48,9 @@ Phases per milestone, in order. No tasks before an approved plan, no code before
 
 1. Read the card and its plan section. Claim it (`ongoing`, assigned to the agent).
 2. Small steps; each builds and passes the tests. Run all gates before calling it done.
-3. Update reader documentation in the same change as the code that outdates it.
+3. Update reader documentation in the same change as the code that outdates it. A
+   user-visible change also gets a line under `## [Unreleased]` in `CHANGELOG.md`, in
+   the same commit (D40).
 4. **Hand checks:** don't drive a GUI to verify. Write a numbered script for Karl: exact
    steps, expected outcome per step, contrast with the old behaviour, the step most
    likely to fail. The task stays open until Karl confirms. (Browser pages may be driven
@@ -58,6 +61,14 @@ Phases per milestone, in order. No tasks before an approved plan, no code before
 When work shows a task is wrong or incomplete, change the plan section and the card
 together, with a dated line in the plan's Log. Discoveries outside the current task get
 their own card (Context starts `Not part of a milestone plan` and says where it came from).
+
+## Releasing
+
+`cargo release <patch|minor|major|x.y.z>` is a dry run: check the version, the changelog
+replacements and the tag. Then the same with `--execute`: it bumps `Cargo.toml` and
+`Cargo.lock`, dates the "Unreleased" section, commits `Release x.y.z` and tags `vx.y.z`
+(`release.toml`). Pushing the tag and `cargo publish` are Karl's. Before 1.0 a breaking
+change or a feature bumps the minor version, a fix the patch (D40).
 
 ## The board
 

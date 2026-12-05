@@ -3,8 +3,9 @@ id: "b1479cec-d9ce-4440-b20b-7d564bb7807a"
 number: 32
 title: "Release tooling, valet --version and CHANGELOG"
 createdAt: "2026-12-05T17:37:45.958926Z"
-updatedAt: "2026-12-05T17:37:52.442560Z"
-assignees: []
+updatedAt: "2026-12-05T17:38:52.845054Z"
+assignees:
+- "Claude Code"
 categories:
 - "standalone"
 - "packaging"
