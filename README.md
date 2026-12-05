@@ -437,8 +437,7 @@ and error codes) and the fields of the JSON log. The Rust library in the crate i
 internal to the binary and not covered. Before 1.0, a breaking change or a new feature
 raises the minor version, a fix the patch version.
 
-`valet --version` prints the version you run. What changed in each version is in
-[`CHANGELOG.md`](CHANGELOG.md).
+`valet --version` prints the version you run.
 
 ## Changelog
 
