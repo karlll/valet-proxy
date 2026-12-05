@@ -146,11 +146,11 @@ known case for a further listener and starts M4 when taken up. Report:
 ## M3: running valet day to day
 
 **Goal.** valet runs as a service, serves Docker Desktop containers, picks up client
-changes without a restart, and can take its key from the Keychain.
+changes without a restart.
 
 **Scope.** Docker Desktop through the loopback listener (S3): `host.docker.internal`
 in `hosts`, documented, with a test that the Host check accepts it; SIGHUP reload of
-clients, origins and key (F18); macOS Keychain key source (D13); launchd and systemd
+clients, origins and key (F18); launchd and systemd
 unit files with README steps; the crate ready to publish (`cargo install valet-proxy`):
 license, metadata, `cargo publish --dry-run` passes. Publishing is Karl's.
 
@@ -158,8 +158,7 @@ license, metadata, `cargo publish --dry-run` passes. Publishing is Karl's.
 
 - A Docker Desktop container makes a streamed chat call through valet.
 - A SIGHUP that removes a client makes its token get 401 without a restart.
-- valet starts under launchd (and systemd) from the documented unit, with the key from
-  the Keychain on macOS.
+- valet starts under launchd (and systemd) from the documented unit.
 
 **Decisions needed.**
 
@@ -168,13 +167,16 @@ license, metadata, `cargo publish --dry-run` passes. Publishing is Karl's.
   and a change to them is logged (recommended). An invalid config on reload: keep
   running the old one and log the error (recommended). Rate-limit buckets carry over by
   client name, capped at the new rate (recommended).
-- Keychain: through the `security-framework` crate or the `/usr/bin/security` tool.
-  Needs spike S2 first: whether an unsigned, rebuilt binary is prompted again, and what
-  happens under launchd with nobody to answer.
 - Service units: files in the repo and README steps (recommended), or a
   `valet service install` command.
 - Docker: `host.docker.internal` stays opt-in in `hosts` (recommended), not a default.
 - The crate's license: `MIT OR Apache-2.0` (recommended).
+
+**Not in M3.** The macOS Keychain key source (D13) was taken out on 2026-12-05 (Karl)
+and waits for a later milestone. When it is taken up, its first step is a spike (S2):
+the `security-framework` crate or the `/usr/bin/security` tool, given that an unsigned,
+rebuilt binary may be prompted again and that under launchd nobody may be there to
+answer.
 
 ## M4: further listeners
 
