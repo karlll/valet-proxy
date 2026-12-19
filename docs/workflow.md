@@ -123,7 +123,7 @@ Not everything fits a milestone. A demo finds a bug, a review finds a weakness, 
 
 ### Releasing
 
-The version is written only in `Cargo.toml` and follows semantic versioning (D40). A release is `cargo release <patch|minor|major|x.y.z>`, first as a dry run, then with `--execute`: it bumps `Cargo.toml` and `Cargo.lock`, turns "Unreleased" in `CHANGELOG.md` into the version and date, commits `Release x.y.z` and tags `vx.y.z`, as configured in `release.toml`. It neither pushes nor publishes; pushing the tag and `cargo publish` are the person's. `tests/changelog.rs` fails when `Cargo.toml` names a version the changelog has no section for.
+The version is written only in `Cargo.toml` and follows semantic versioning (D40). A release is `scripts/release.sh <patch|minor|major|X.Y.Z>`: it checks that `main` is clean and up to date and that "Unreleased" has an entry, runs the gates, and then runs `cargo release`, which asks for confirmation, bumps `Cargo.toml` and `Cargo.lock`, turns "Unreleased" in `CHANGELOG.md` into the version and date, commits `Release X.Y.Z` and tags `vX.Y.Z`, as configured in `release.toml`. Nothing leaves the machine until `scripts/release.sh --publish` (or `--publish` on the first command), which is the person's to run: it pushes `main` and the tag, runs `cargo publish` and creates the GitHub release from the changelog section. It skips steps already done, so it can be run again after a failure. `tests/changelog.rs` fails when `Cargo.toml` names a version the changelog has no section for.
 
 ## 6. Why it works
 

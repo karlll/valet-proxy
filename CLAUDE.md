@@ -64,11 +64,12 @@ their own card (Context starts `Not part of a milestone plan` and says where it 
 
 ## Releasing
 
-`cargo release <patch|minor|major|x.y.z>` is a dry run: check the version, the changelog
-replacements and the tag. Then the same with `--execute`: it bumps `Cargo.toml` and
-`Cargo.lock`, dates the "Unreleased" section, commits `Release x.y.z` and tags `vx.y.z`
-(`release.toml`). Pushing the tag and `cargo publish` are Karl's. Before 1.0 a breaking
-change or a feature bumps the minor version, a fix the patch (D40).
+`scripts/release.sh <patch|minor|major|X.Y.Z>` checks the tree and the changelog, runs the
+gates, then `cargo release` (`release.toml`), which asks before it bumps `Cargo.toml` and
+`Cargo.lock`, dates the "Unreleased" section, commits `Release X.Y.Z` and tags `vX.Y.Z`.
+`--publish`, with a level or alone for the version tagged at HEAD, pushes `main` and the
+tag, runs `cargo publish` and creates the GitHub release; it is Karl's to run. Before 1.0 a
+breaking change or a feature bumps the minor version, a fix the patch (D40).
 
 ## The board
 
