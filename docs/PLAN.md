@@ -1,6 +1,6 @@
 # valet-proxy: milestone outline
 
-*Last updated: 2026-12-05.*
+*Last updated: 2026-12-27.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still
 needs. Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -197,3 +197,53 @@ cap); the key-leak test on every listener.
   headers, 60 s for the body, 512 connections per listener).
 - Unix socket mode `0600` by default; a stale socket is removed only if nothing answers.
 - TLS key file must be `0600`; a new certificate needs a restart.
+
+## M5: the git relay
+
+Does not depend on M4. Serves waos #180.
+
+**Goal.** git in waos clones from and pushes to the public git hosts through valet, each
+client within its own repositories. One valet serves inference and git.
+
+**Scope.** F20–F27, S13–S16: `[upstream]` and `[git]` each optional; the `/git/…` paths
+with their preflights; `X-Valet-Token`; `git_read` and `git_push`; the public-address
+check and the redirect rule; streaming both ways; `text/plain` errors; a separate rate
+limit; `valet init`; built binaries in releases; README and the key-leak test for git.
+
+**Exit criteria.**
+
+- From `https://waos.computer` in Chrome, a public repository is cloned from GitHub and a
+  commit pushed to a repository the client may push to.
+- Automated tests, without the internet: a clone and a push pass through; refused are a
+  wrong or missing token, a wrong origin, an unlisted host, a repository or right the
+  client lacks, an address that is not public (directly and by DNS), a redirect to another
+  host, and a path that is not git's.
+- Cloning a repository of over 200 MB does not make valet's memory grow with the pack.
+- An existing config loads unchanged and its clients get no git access; a git-only config
+  starts without an OpenRouter key.
+- The OpenRouter key appears in no git response, log line or request to a git host.
+
+**Decisions:** settled on 2026-12-27: D41–D50. To check early in the plan, as evidence
+may change them: that git in waos sends `http.<url>.extraHeader`, follows a rewritten
+redirect and honours `credential.useHttpPath`; and that a `reqwest` resolver sees every
+connection.
+
+## M6: git tokens held by valet
+
+**Goal.** A client uses git with the owner's rights, within its own limits, without ever
+having the host's token. Comes before rig gets push rights (D42).
+
+**Scope.** F28, S17: `[[git.credential]]` (D51), reload, redaction of the hosts' token
+formats, and the key-leak test for these tokens.
+
+**Exit criteria.**
+
+- rig in waos pushes to an allowed repository with no GitHub token in waos, and is
+  refused on another repository that the same token could reach.
+- The token appears in no response, error or log line.
+
+**Decisions needed:**
+
+- Which credential applies when several patterns match.
+- Whether a held token may be used for a client's broad `git_read` pattern, which would
+  open every private repository the token can read, or only where the config says so.

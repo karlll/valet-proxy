@@ -2,6 +2,8 @@
 
 Dec 3, 2026 · @Karl · v3: review decisions D1–D15 folded in (see [`architecture.md`](architecture.md) § 5); milestones moved to [`PLAN.md`](PLAN.md)
 
+*v4 (2026-12-27): git as a second service beside inference (D41–D51 in [`architecture.md`](architecture.md) § 5). Everything about git is planned, not built: M5 and M6 in [`PLAN.md`](PLAN.md).*
+
 *v2: loopback by default, browser clients (CORS), local clients; named valet-proxy.*
 
 ## Summary
@@ -18,9 +20,11 @@ It serves three kinds of client with the same tokens and the same rules:
 
 Each client gets only a low-value, revocable proxy token. The proxy swaps it for the real key on every outgoing request.
 
+**Git** *(planned, v4)*. The same agents need git, and an agent in a browser tab cannot reach GitHub or the other public hosts: they send no CORS headers, so the browser withholds their answers. valet therefore gets a second service, a git relay. It passes git's own HTTP requests to a list of hosts and adds the CORS headers. One valet serves inference, git or both, as its config says (D41).
+
 ## Goals and non-goals
 
-The proxy has one job: hold the OpenRouter key and forward valid requests. Everything else is deliberately out of scope for v1.
+The proxy has one job: let agents use services that need the owner's credentials or the owner's network position, within limits the owner sets. In v1 the only service is OpenRouter; v4 adds git *(planned)*. Everything else is deliberately out of scope.
 
 **Goals**
 
@@ -30,6 +34,8 @@ The proxy has one job: hold the OpenRouter key and forward valid requests. Every
 - Can also serve sandboxes on a VM bridge or the LAN, when such a listener is configured.
 - Small enough to audit end to end: one binary, one config file, no database.
 - Streaming responses behave the same as direct OpenRouter calls.
+- *(planned, v4)* git in waos clones from and pushes to the public hosts with git itself unchanged, and each client reaches only the repositories it was given.
+- *(planned, v4)* Either service works without the other: git needs no OpenRouter key.
 
 **Non-goals (v1)**
 
@@ -39,6 +45,9 @@ The proxy has one job: hold the OpenRouter key and forward valid requests. Every
 - Exposure to the public internet.
 - Local spend accounting or budgets: OpenRouter's per-key credit limit is the backstop (D2, D3).
 - Logging prompt or completion bodies, under any flag (D15).
+- A general web proxy or CORS relay: only git's requests, only to listed hosts (D43, D45).
+- `ssh://` and `git://`, git LFS, and the hosts' REST APIs.
+- Rules about branches or the content of a push. valet does not parse packs; branch protection belongs to the host.
 
 ## Clients and transports
 
@@ -65,7 +74,10 @@ The proxy runs on a trusted host; the clients are the untrusted side. An agent i
 | --- | --- |
 | Agent reads or exfiltrates the OpenRouter key | The key exists only in the proxy process; the agent holds a proxy token that is useless elsewhere |
 | Agent runs up spend with its proxy token | Per-token model allowlist (covering `models` and paid extras) and rate limit; tokens are revocable; a credit limit on the OpenRouter key caps total spend |
-| Agent steers the proxy to another host (SSRF) | The upstream host is fixed in config; clients cannot supply URLs or host headers |
+| Agent steers the proxy to another host (SSRF) | Inference: the upstream host is fixed in config; clients cannot supply URLs or host headers. Git *(planned)*: the client names the host, so it must be on the configured list, over `https:`, and resolve to a public address, checked on the address connected to (S13) |
+| Agent sends private code out, or damages a repository *(planned)* | Reading and pushing are separate rights per client, by repository (F22). An agent that may read private code and push anywhere can still leak it, so push rights should name single repositories |
+| A git login reaches the wrong host *(planned)* | Redirects to another host are refused (S14). git sees every host behind valet as one, `127.0.0.1:8080`, so the documented setup turns on `credential.useHttpPath` (F27) |
+| Agent reads the git host's token *(planned)* | While git sends its own login, the token is in the client's environment and valet's limits can be bypassed with it. Tokens held by valet (F28) close this |
 | Other devices on the LAN use the proxy | Default listener is loopback only; any other listener is named explicitly; a token is required on every request |
 | Token sniffed on the LAN | Loopback never leaves the machine; LAN listeners can use TLS; VMs can use a bridge or a Unix socket |
 | **Another web page in the user's browser calls the proxy** | It has no token. Requests with an `Origin` not on the list are refused with 403, and preflights from it get no CORS approval, so the browser never shows it a response |
@@ -102,6 +114,20 @@ The proxy accepts OpenAI-style requests with a proxy token, replaces the token w
 | F17 | Anthropic-style `/v1/messages` passthrough for agents that speak that API | Could |
 | F18 | Reload tokens, origins and the key on SIGHUP without a restart | Could |
 | F19 | Serve `POST /v1/embeddings` | Could |
+
+**Git relay** *(planned, v4)*. F6 and F9 above apply to inference only; git has its own rules here. F20–F27 are M5, F28 is M6 (D42).
+
+| ID | Requirement | Priority |
+| --- | --- | --- |
+| F20 | Inference and git are each on only if configured (`[upstream]`, `[git]`); at least one must be. The paths of a service that is off return 404 (D41) | Must |
+| F21 | Relay git's smart HTTP requests under `/git/<host>/<repository path>`: `GET …/info/refs?service=git-upload-pack` or `git-receive-pack`, `POST …/git-upload-pack` and `POST …/git-receive-pack`. Nothing else (D43) | Must |
+| F22 | Per-client rights by repository: `git_read` and `git_push`, both empty by default. Push includes read (D44) | Must |
+| F23 | Authenticate git requests by the header `X-Valet-Token`, which is never forwarded. `Authorization` belongs to the git host and is passed on to it (D46) | Must |
+| F24 | Stream both directions without holding a pack in memory; end the upstream request when the client goes away (D47) | Must |
+| F25 | Refusals are `text/plain`, which git shows to its user, and say which rule refused: token, host, repository or right. valet itself never answers 401 on git paths, because git would then ask for a login (D48) | Must |
+| F26 | Rate-limit git separately from inference, with its own allowance per client (D49) | Must |
+| F27 | `valet init` writes a first config for inference, git or both, never over an existing file, and prints each token once with the settings to paste into the client (D50) | Should |
+| F28 | Hold git hosts' tokens in valet and add them to matching requests, so that clients never have them (D51) | Should |
 
 **Token exchange.** Proxy tokens are random strings of at least 32 bytes, generated by `valet token new <name>`, which prints the token once and stored in config as hashes. The OpenRouter key is read from exactly one source named in config: `key_env` (an environment variable) or `key_file` (a file that must have mode `0600`), with no fallback chain; the macOS Keychain (`keychain`) follows in a later milestone (D13).
 
@@ -178,14 +204,19 @@ The key must not be recoverable from anything a client can see: responses, error
 - **S2.** Compare proxy tokens in constant time, and store only their hashes in config.
 - **S3.** Never copy upstream request headers into logs, and redact `Authorization` everywhere.
 - **S4.** Never reflect the upstream `Authorization` header or any key material in a response or error body.
-- **S5.** Allow only fixed paths (`/v1/chat/completions`, `/v1/responses`, `/v1/models`, plus any enabled optional ones), with `OPTIONS` on them for preflights. Other non-`OPTIONS` requests return 404; a refused preflight returns 403 (D6).
-- **S6.** Cap request body size and request duration; reject `Transfer-Encoding` tricks and oversized headers. The body cap also bounds the proxy's own buffering: request bodies are read in full before they are checked and forwarded (D4).
+- **S5.** Allow only fixed paths (`/v1/chat/completions`, `/v1/responses`, `/v1/models`, plus any enabled optional ones), with `OPTIONS` on them for preflights. Other non-`OPTIONS` requests return 404; a refused preflight returns 403 (D6). *(planned)* With `[git]`, also the paths of F21, matched by shape. A preflight on such a path gets the same answer whether or not the host and repository are allowed, since it carries no token.
+- **S6.** Cap request body size and request duration; reject `Transfer-Encoding` tricks and oversized headers. The body cap also bounds the proxy's own buffering: request bodies are read in full before they are checked and forwarded (D4). *(planned)* Git bodies are streamed and not capped; the idle limit applies to them (D47).
 - **S7.** Default to the loopback listener. Refuse to start on `0.0.0.0` or `::` without an explicit `allow_any_interface = true`.
 - **S8.** Support TLS via rustls, or a Unix socket listener, for listeners that are not loopback.
 - **S9.** Do not log prompt or completion bodies by default; log only token name, origin, model, status, latency and token counts.
 - **S10.** Fail closed: if the key is missing or unreadable at startup, exit with an error instead of forwarding unauthenticated.
 - **S11.** Allowed origins are exact strings. Never `*`, never `null`, no wildcards or suffix matches.
 - **S12.** Order the checks for every request: `Host`, then `Origin`, then path and method, then token, then allowlist and limits, and only then the upstream call. The full order is in `architecture.md` § 2.
+- **S13.** *(planned)* Git connects only to hosts on the configured list, by `https:`, and only to public addresses. The check is on the address being connected to, so that a DNS answer cannot change between check and use. Loopback, private, link-local, shared (`100.64.0.0/10`) and unspecified addresses are refused, for IPv6 and IPv4-mapped IPv6 too.
+- **S14.** *(planned)* A redirect from a git host is handed back to the client as a valet URL only if it stays on the same host, and the new request passes every check again. A redirect to another host is refused: the browser sees one origin, valet, and would send the login along.
+- **S15.** *(planned)* The git code never has access to the OpenRouter key: it has its own forwarder and HTTP client. The key-leak test covers every git path.
+- **S16.** *(planned)* Never log or store `X-Valet-Token` or a git login; never log the query or body of a git request.
+- **S17.** *(planned)* Git tokens held by valet (F28) follow S1, S4 and S10 like the OpenRouter key.
 
 ## Non-functional requirements and configuration
 
@@ -237,6 +268,37 @@ token_sha256 = "<hash>"
 origins = ["https://waos.computer", "http://localhost:5173"]
 models = ["anthropic/claude-haiku-*"]
 requests_per_minute = 20
+```
+
+With git *(planned, v4)*, the same file also holds:
+
+```toml
+[git]                                   # leave out for inference only; leave out [upstream] for git only
+hosts = ["github.com", "codeberg.org"]
+
+[[client]]
+name = "rig-waos-openrouter"            # rig's RIG_API_KEY: inference, no git
+token_sha256 = "<hash>"
+origins = ["https://waos.computer"]
+models = ["deepseek/*"]
+
+[[client]]
+name = "rig-waos-git"                   # in git's own config: git, no inference
+token_sha256 = "<hash>"
+origins = ["https://waos.computer"]
+git_read = ["github.com/*"]
+git_push = ["github.com/karlll/scratch"]
+git_requests_per_minute = 300
+```
+
+One client may have both kinds of rights. Two clients are the documented default: each token can be revoked and rotated alone, the log tells them apart, and the token in git's config cannot spend money. This does not separate them inside waos, where any program can read both.
+
+In the client, git needs these settings, which `valet init` prints:
+
+```sh
+git config --global url.http://127.0.0.1:8080/git/github.com/.insteadOf https://github.com/
+git config --global http.http://127.0.0.1:8080/.extraHeader "X-Valet-Token: valet_…"
+git config --global credential.http://127.0.0.1:8080.useHttpPath true
 ```
 
 ## Architecture and Rust crates

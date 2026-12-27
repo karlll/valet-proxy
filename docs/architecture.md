@@ -93,6 +93,41 @@ Every response to an allowed origin, errors included, carries
 valet's own error bodies (D21, `ApiError` in `src/error.rs`) end with a newline, so a shell
 prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unchanged.
 
+## 2b. The git relay *(planned, M5)*
+
+*Settled 2026-12-27 (D41–D51), not built: M5 in [`PLAN.md`](PLAN.md). Tokens held by valet (D51) are M6.*
+
+git reaches a host through `/git/<host>/<repository path>` (D43). Steps 1–3 and 6 of § 2
+are shared with inference, and the order stays the same:
+
+| # | Check | Refusal |
+|---|---|---|
+| 1–2 | `Host`, `Origin` | As in § 2 |
+| 3 | Preflight: the path has the shape of a git endpoint. Host and repository are not looked at | 403, no CORS headers |
+| 4 | `[git]` is configured; path, method and `service` are one of git's | 404 |
+| 5 | `X-Valet-Token` matches a client (D46) | 403 |
+| 6 | The client's origin rule (F15) | 403 |
+| 7 | The host is in `[git].hosts`, and the client's `git_read` or `git_push` covers the repository (D44). The body is not read | 403 |
+| 8 | The client's git bucket (D49) | 429 + `retry-after` |
+| 9 | Connect to a public address (D45) and stream both ways (D47) | 403 for an address that is not public; 502; 504 |
+
+A `git-receive-pack` request needs the push right, already at `info/refs`. A redirect
+within the host is rewritten to a `/git/…` URL for the client to follow; one to another
+host is 502, and the message names the target host (S14).
+
+The relay is its own module with its own `reqwest::Client`. It is not given
+`Live::key`, so the OpenRouter key cannot reach a host that a client picked (S15).
+
+```mermaid
+flowchart LR
+  c["git in waos"] -->|"X-Valet-Token<br/>+ the host's login"| P["Checks 1–8"]
+  P --> G["Git relay<br/>own HTTP client"]
+  G -->|"https, public addresses"| H["Listed git hosts"]
+  P --> I["Inference forwarder"]
+  K[("OpenRouter key")] --> I
+  I --> U["OpenRouter"]
+```
+
 ## 3. Header handling
 
 **Outgoing to OpenRouter**, built from scratch rather than copied:
@@ -211,3 +246,14 @@ that is itself a key is refused without being repeated (D39).
 | D38 | Docker Desktop | Containers reach valet's loopback listener through `host.docker.internal` (spike S3). The name is not a default `hosts` entry: the README shows how to add `host.docker.internal:<port>`. (2026-12-05, Karl) | Accepting `host.docker.internal` by default; a separate listener for containers |
 | D39 | A key pasted into the config (#31) | Error messages that repeat config text never show a key-like token: one starting `sk-`, at least 24 characters of letters, digits, `-` and `_`. `key_env` or `key_file` set to such a value is refused with "looks like the key itself" and what belongs there; anywhere else (a TOML parse snippet, a value quoted by validation, a name or path) the token is replaced by `<looks like a key; not shown>` (`key::redact_keys`). Applies at startup and on reload, which writes these errors to the log. (2026-12-05, Karl) | Dropping the source snippet from every TOML error; leaving it as a user error outside S1 |
 | D40 | Versioning and releases | Semantic versioning. The version is written only in `Cargo.toml`; the binary reads it (`valet --version`, `CARGO_PKG_VERSION`) and the README names no version. `CHANGELOG.md` (Keep a Changelog) is written by hand under "Unreleased" in the same change as the code. A release is `cargo release <level or version>` (`release.toml`): it bumps `Cargo.toml` and `Cargo.lock`, turns "Unreleased" into the version and date, commits and tags `vX.Y.Z` (no pre-releases). It is run through `scripts/release.sh <level or version>`, which first runs the gates and refuses an empty "Unreleased"; nothing leaves the machine unless Karl passes `--publish`, which pushes `main` and the tag, runs `cargo publish` and creates the GitHub release from the changelog section. The semver promise covers the command line, the config format, the HTTP behaviour (endpoints, status and error codes) and the JSON log fields, not the Rust library API. Before 1.0 a breaking change or a feature bumps the minor version, a fix the patch. The first release is 0.2.0. (2026-12-05, Karl; `scripts/release.sh` and `--publish` added 2026-12-19, #35) | Tagging the current 0.1.0 commit as v0.2.0; a release script with `cargo set-version`; a changelog generated from commits; the library API under semver |
+| D41 | Inference and git in one valet | One process serves both. `[upstream]` and `[git]` are each optional, at least one is required, and a service that is not configured answers 404. Rights are per client, so one client may have both or, as documented, one client per service. Client keys for a service that is off are a load error. Changes D34: `models` is required only for a client without git rights; a client with neither fails to load. Two instances remain possible with two configs and ports. (2026-12-27, Karl) | `valet git` and `valet openrouter` as modes run side by side (two services, ports, configs and logs for one agent); a separate relay program (the security code copied and kept in step) |
+| D42 | Order of the git work | First the relay, with git's own login passed through (waos #180). Then git tokens held by valet (D51), before rig gets push rights. (2026-12-27, Karl) | Both at once |
+| D43 | Git paths | `/git/<host>/<repository path>` followed by one of git's three smart HTTP endpoints. The scheme is not in the path: it is always `https:`. A path with an empty, `.` or `..` segment, a backslash, or percent-encoding is refused, so that what is checked is what is sent. (2026-12-27, Karl) | The whole URL in the path, as in the waos spike (`http:` can be asked for; `//` in paths) |
+| D44 | Git rights | Per client, `git_read` and `git_push`: patterns of `host/path`, where `*` in the path matches any run of characters, as in D27. The host is written out and must be in `[git].hosts`, as D7 does for origins. Case matters. A trailing `.git` or `/` is ignored. `git_push` includes read. Default: none. (2026-12-27, Karl) | Rights per host only (an agent could push anywhere the login reaches); one list with a flag for push |
+| D45 | Where git may connect | Hosts are names, with an optional port, never IP addresses. A resolver of valet's own drops addresses that are not public (S13), and the connection uses what is left. No proxy from the environment. Redirects follow S14. With `[git]`, every `[[listen]]` must be a loopback address. (2026-12-27, Karl) | Checking the name before the request (DNS rebinding); following redirects inside valet (git would keep using the old URL) |
+| D46 | The token on git requests | In the header `X-Valet-Token`, set with git's `http.<url>.extraHeader`. `/v1` keeps `Authorization: Bearer`; neither path accepts the other's header. (2026-12-27, Karl) | In the URL (shown by `git remote -v`, in git's errors and in the access log); in `Authorization` (taken by the host's login) |
+| D47 | Git bodies and headers | Both directions are streamed; D4 and the 4 MiB cap do not apply. D24's limits do, the idle limit also while sending. To the host: `Accept`, `Accept-Language`, `Authorization`, `Content-Type`, `Content-Encoding`, `Git-Protocol` and valet's own `User-Agent`, beginning with `git/`. Back: status, `Content-Type`, `Content-Encoding`, `WWW-Authenticate`, `Retry-After`. CORS lists for git paths are fixed in code and do not come from `[cors]`, whose lists a user may have replaced. (2026-12-27, Karl) | Reading bodies in full (packs are large); git's headers in `[cors]`'s defaults |
+| D48 | Git errors | `text/plain`, one line with the reason. A missing or wrong valet token is 403, not 401. The host's own 401 passes through, so git can ask for its login. (2026-12-27, Karl) | D21's JSON (git does not show it) |
+| D49 | Git rate limit | A second bucket per client, `git_requests_per_minute`, default 300. A clone takes about three requests, and a plugin manager makes dozens of clones at once. (2026-12-27, Karl) | One shared bucket (clones would block inference) |
+| D50 | First start and distribution | `valet init` creates a config and never edits one, so D23 stands. Releases also carry built binaries for macOS (Apple silicon) and Linux (x86-64), since waos users may not have Rust. (2026-12-27, Karl) | `cargo install` only; a `valet git` command that runs without a config |
+| D51 | Git tokens held by valet | `[[git.credential]]` with `repos` (patterns as in D44), `username` and `token_file` (mode `0600`). For a matching repository valet sets `Authorization` and drops the client's; a 401 from the host then becomes 502, because the client has no login to give. A client's rights still apply first. D39's redaction is extended to the hosts' token formats. Details are settled before that milestone. (2026-12-27, Karl) | Tokens only in the client (any program in waos can read them and go around valet) |
