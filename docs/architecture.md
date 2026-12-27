@@ -95,7 +95,7 @@ prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unc
 
 ## 2b. The git relay *(planned, M5)*
 
-*Settled 2026-12-27 (D41–D51), not built: M5 in [`PLAN.md`](PLAN.md). Tokens held by valet (D51) are M6.*
+*Settled 2026-12-27 (D41–D52), not built: M5 in [`PLAN.md`](PLAN.md). Tokens held by valet (D51) are M6.*
 
 git reaches a host through `/git/<host>/<repository path>` (D43). Steps 1–3 and 6 of § 2
 are shared with inference, and the order stays the same:
@@ -257,3 +257,4 @@ that is itself a key is refused without being repeated (D39).
 | D49 | Git rate limit | A second bucket per client, `git_requests_per_minute`, default 300. A clone takes about three requests, and a plugin manager makes dozens of clones at once. (2026-12-27, Karl) | One shared bucket (clones would block inference) |
 | D50 | First start and distribution | `valet init` creates a config and never edits one, so D23 stands. Releases also carry built binaries for macOS (Apple silicon) and Linux (x86-64), since waos users may not have Rust. (2026-12-27, Karl) | `cargo install` only; a `valet git` command that runs without a config |
 | D51 | Git tokens held by valet | `[[git.credential]]` with `repos` (patterns as in D44), `username` and `token_file` (mode `0600`). For a matching repository valet sets `Authorization` and drops the client's; a 401 from the host then becomes 502, because the client has no login to give. A client's rights still apply first. D39's redaction is extended to the hosts' token formats. Details are settled before that milestone. (2026-12-27, Karl) | Tokens only in the client (any program in waos can read them and go around valet) |
+| D52 | Logins per git host, while the client sends them | The documented setup, and what `valet init` prints, gives each host its own credential helper by URL prefix (`credential.<valet>/git/<host>.helper`), with its own file, and no general `credential.helper`. git identifies a login by scheme, host and port, and those are valet's for every host, so otherwise it sends one host's login to another (seen in waos's git spike). (2026-12-27, Karl) | `credential.<valet>.useHttpPath` (keeps hosts apart, but a login then counts for one repository only); relying on `[git].hosts` having one entry |

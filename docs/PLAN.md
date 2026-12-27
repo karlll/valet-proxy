@@ -223,10 +223,10 @@ limit; `valet init`; built binaries in releases; README and the key-leak test fo
   starts without an OpenRouter key.
 - The OpenRouter key appears in no git response, log line or request to a git host.
 
-**Decisions:** settled on 2026-12-27: D41–D50. To check early in the plan, as evidence
-may change them: that git in waos sends `http.<url>.extraHeader`, follows a rewritten
-redirect and honours `credential.useHttpPath`; and that a `reqwest` resolver sees every
-connection.
+**Decisions:** settled on 2026-12-27: D41–D50 and D52. Checked the same day in waos's git
+spike (waos `docs/spikes/git.md`, "Through valet"), in Node and in Chrome: git sends
+`http.<url>.extraHeader` on every request and follows a rewritten redirect; it sends one
+host's login to another unless each host has its own helper (D52).
 
 ## M6: git tokens held by valet
 

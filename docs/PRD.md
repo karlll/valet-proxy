@@ -76,7 +76,7 @@ The proxy runs on a trusted host; the clients are the untrusted side. An agent i
 | Agent runs up spend with its proxy token | Per-token model allowlist (covering `models` and paid extras) and rate limit; tokens are revocable; a credit limit on the OpenRouter key caps total spend |
 | Agent steers the proxy to another host (SSRF) | Inference: the upstream host is fixed in config; clients cannot supply URLs or host headers. Git *(planned)*: the client names the host, so it must be on the configured list, over `https:`, and resolve to a public address, checked on the address connected to (S13) |
 | Agent sends private code out, or damages a repository *(planned)* | Reading and pushing are separate rights per client, by repository (F22). An agent that may read private code and push anywhere can still leak it, so push rights should name single repositories |
-| A git login reaches the wrong host *(planned)* | Redirects to another host are refused (S14). git sees every host behind valet as one, `127.0.0.1:8080`, so the documented setup turns on `credential.useHttpPath` (F27) |
+| A git login reaches the wrong host *(planned)* | Redirects to another host are refused (S14). git sees every host behind valet as one, `127.0.0.1:8080`, so by default it sends one host's stored login to another. The documented setup gives each host its own credential helper (D52, F27); valet cannot enforce it, and M6 removes the need |
 | Agent reads the git host's token *(planned)* | While git sends its own login, the token is in the client's environment and valet's limits can be bypassed with it. Tokens held by valet (F28) close this |
 | Other devices on the LAN use the proxy | Default listener is loopback only; any other listener is named explicitly; a token is required on every request |
 | Token sniffed on the LAN | Loopback never leaves the machine; LAN listeners can use TLS; VMs can use a bridge or a Unix socket |
@@ -293,12 +293,12 @@ git_requests_per_minute = 300
 
 One client may have both kinds of rights. Two clients are the documented default: each token can be revoked and rotated alone, the log tells them apart, and the token in git's config cannot spend money. This does not separate them inside waos, where any program can read both.
 
-In the client, git needs these settings, which `valet init` prints:
+In the client, git needs these settings, which `valet init` prints. The first and the last are repeated for each host, and no general `credential.helper` may be set (D52):
 
 ```sh
 git config --global url.http://127.0.0.1:8080/git/github.com/.insteadOf https://github.com/
 git config --global http.http://127.0.0.1:8080/.extraHeader "X-Valet-Token: valet_…"
-git config --global credential.http://127.0.0.1:8080.useHttpPath true
+git config --global credential.http://127.0.0.1:8080/git/github.com.helper "store --file=$HOME/.git-credentials-github.com"
 ```
 
 ## Architecture and Rust crates
