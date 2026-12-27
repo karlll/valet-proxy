@@ -20,7 +20,8 @@ const WEB_SEARCH_TOOLS: &[&str] = &["openrouter:web_search", "web_search", "web_
 /// The longest piece of a request body echoed in an error or a log line.
 const MAX_ECHO: usize = 120;
 
-/// One `models` entry (D27): an exact id in which `*` matches any run of characters,
+/// One `models` entry (D27), or the path of a `git_read` or `git_push` entry (D44,
+/// `git::rights`): an exact id in which `*` matches any run of characters,
 /// `/` included. Matched against the id without its `:suffix` part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
