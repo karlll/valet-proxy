@@ -4,6 +4,7 @@
 //! [`request`] decides which requests are git's (D43); [`rights`] which repositories a
 //! client may use (D44). Neither touches HTTP.
 
+pub mod connect;
 pub mod request;
 pub mod rights;
 
