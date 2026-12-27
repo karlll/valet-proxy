@@ -1,0 +1,39 @@
+---
+id: "7af88c08-e3e9-4e84-ad1d-f82fb427d778"
+number: 45
+title: "M5: README, architecture and the exit check"
+createdAt: "2026-12-27T19:38:11.960570Z"
+updatedAt: "2026-12-27T19:38:11.960570Z"
+assignees: []
+categories:
+- "m5"
+- "docs"
+priority: "medium"
+order: 10
+---
+
+## Overview
+
+Describe what was built, and show it on the public site.
+
+## Context
+
+Plan: docs/plans/m5.md, section T10 and the design parts “Test plan”, “Exit demo” and “Exit criteria”. Depends on: #42 (T7), #43 (T8), #44 (T9).
+waos #180 is the waos side and has its own acceptance criteria. #179 there is git as a package; until it is done the demo uses the spike's package. Chrome's permission prompt and the demo are Karl's to do.
+Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
+
+## Requirements
+
+- `README.md`: valet as one proxy for models and git; installing a binary; quick start
+  with `valet init`; a git section with the settings, rights, logins (D52), what it does not
+  do, and its rows in "When something doesn't work"; `git_requests_per_minute`.
+- `docs/architecture.md`: §§ 1–4 as built, *(planned)* removed for M5. `docs/PRD.md` the
+  same. `CLAUDE.md`: the introduction and the constraint. `Cargo.toml`: the description.
+  `CHANGELOG.md`.
+- A numbered hand-check script for Karl, for the exit demo.
+
+## Acceptance Criteria
+
+- [ ] Every config in the README loads in a test.
+- [ ] Karl has confirmed the exit demo.
+- [ ] Standard gates pass.

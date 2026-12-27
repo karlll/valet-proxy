@@ -226,7 +226,8 @@ limit; `valet init`; built binaries in releases; README and the key-leak test fo
 **Decisions:** settled on 2026-12-27: D41–D50 and D52. Checked the same day in waos's git
 spike (waos `docs/spikes/git.md`, "Through valet"), in Node and in Chrome: git sends
 `http.<url>.extraHeader` on every request and follows a rewritten redirect; it sends one
-host's login to another unless each host has its own helper (D52).
+host's login to another unless each host has its own helper (D52). Detailed plan:
+[`plans/m5.md`](plans/m5.md).
 
 ## M6: git tokens held by valet
 
