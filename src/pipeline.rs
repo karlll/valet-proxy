@@ -69,12 +69,7 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
 
     // 3. Preflight: answered here, without a token (D6: any refusal is a bare 403).
     if req.method() == Method::OPTIONS {
-        return cors::preflight(
-            req.headers(),
-            req.uri().path(),
-            origin.as_ref(),
-            &config.cors,
-        );
+        return cors::preflight(req.headers(), req.uri().path(), origin.as_ref(), config);
     }
 
     // 4. onwards: routing, then the handler.
@@ -132,6 +127,11 @@ pub struct ClientName(pub String);
 /// `[cors].origins` and adds CORS headers to the refusal (plan choice 3).
 pub async fn auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let live = snapshot(&state, &req);
+    // Without [upstream] these routes do not exist (D41); like any unknown path that is
+    // decided before the token (S12).
+    if live.config.upstream.is_none() {
+        return ApiError::not_found().into_response();
+    }
     let Some(found) = authenticate(req.headers().get(AUTHORIZATION), &live.config) else {
         return ApiError::invalid_api_key().into_response();
     };

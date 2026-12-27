@@ -120,8 +120,8 @@ async fn run() -> Result<(), String> {
     // After the config (plan choice 6): the format is in it. Errors before this point
     // go to stderr as plain text.
     init_logging(config.log.format);
-    // Fail closed (S10): no key, no proxy.
-    let key = key::load(&config.upstream).map_err(|e| e.to_string())?;
+    // Fail closed (S10): [upstream] without its key stops startup.
+    let key = key::load_optional(config.upstream.as_ref()).map_err(|e| e.to_string())?;
 
     let address = config.listen[0].address;
     let listener = tokio::net::TcpListener::bind(address)
@@ -132,6 +132,7 @@ async fn run() -> Result<(), String> {
         config = %path.display(),
         clients = config.client.len(),
         origins = config.cors.origins.len(),
+        services = config.services(),
         "valet listening",
     );
     let state = AppState::new(config, key);

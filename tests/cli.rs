@@ -116,6 +116,56 @@ models = ["*"]
     );
 }
 
+/// D41: a config for git only needs no OpenRouter key.
+#[test]
+fn a_git_only_config_starts_without_a_key() {
+    use std::io::{BufRead, BufReader};
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("valet-cli-git-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("valet.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+[[listen]]
+address = "{addr}"
+hosts = ["{addr}"]
+
+[git]
+hosts = ["github.com"]
+
+[[client]]
+name = "git"
+token_sha256 = "{sha}"
+git_read = ["github.com/*"]
+"#,
+            sha = common::TOKEN_SHA256,
+        ),
+    )
+    .unwrap();
+    let mut child = valet()
+        .arg("--config")
+        .arg(&path)
+        .env_remove("OPENROUTER_API_KEY")
+        .env("RUST_LOG", "info")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The first line is either `valet listening` or the reason it did not start.
+    let mut line = String::new();
+    let read = BufReader::new(child.stderr.take().unwrap()).read_line(&mut line);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    read.unwrap();
+    assert!(line.contains("valet listening"), "{line}");
+    assert!(line.contains(r#"services="git""#), "{line}");
+}
+
 /// #31: a key pasted as `key_env` stops startup without being repeated on stderr.
 #[test]
 fn a_key_given_as_key_env_is_not_printed() {

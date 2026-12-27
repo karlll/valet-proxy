@@ -1,7 +1,8 @@
 //! Loading and validating `valet.toml`.
 //!
 //! The schema is the PRD's, without the keys of M3 and M4 (see `docs/plans/m0.md`,
-//! "Configuration", and `docs/plans/m2.md`, "Configuration").
+//! "Configuration", `docs/plans/m2.md`, "Configuration", and `docs/plans/m5.md`,
+//! "Config", for git).
 //! Unknown keys are an error (`deny_unknown_fields`), so a config written for a later
 //! milestone fails to load instead of running without the rules it asks for.
 
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use axum::http::HeaderName;
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
 /// Default upstream: OpenRouter's OpenAI-compatible API.
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -42,7 +43,9 @@ pub const DEFAULT_MAX_AGE_SECONDS: u32 = 600;
 
 /// Default `[[client]] requests_per_minute` (D30).
 pub const DEFAULT_REQUESTS_PER_MINUTE: u32 = 60;
-/// Highest `requests_per_minute` accepted.
+/// Default `[[client]] git_requests_per_minute` (D49).
+pub const DEFAULT_GIT_REQUESTS_PER_MINUTE: u32 = 300;
+/// Highest `requests_per_minute` and `git_requests_per_minute` accepted.
 pub const MAX_REQUESTS_PER_MINUTE: u32 = 100_000;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -50,7 +53,10 @@ pub const MAX_REQUESTS_PER_MINUTE: u32 = 100_000;
 pub struct Config {
     #[serde(default)]
     pub listen: Vec<Listen>,
-    pub upstream: Upstream,
+    /// Inference through OpenRouter; off without it (D41).
+    pub upstream: Option<Upstream>,
+    /// The git relay; off without it (D41).
+    pub git: Option<Git>,
     #[serde(default)]
     pub cors: Cors,
     #[serde(default)]
@@ -80,6 +86,15 @@ pub struct Upstream {
     pub title: Option<String>,
 }
 
+/// `[git]`: the git relay (D41, D45).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Git {
+    /// The hosts git may be relayed to: `name` or `name:port`, never an IP address.
+    /// Stored lowercase after validation.
+    pub hosts: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Cors {
@@ -100,8 +115,8 @@ pub struct Client {
     /// only, never with an `Origin` (D34). Each must also be in `[cors].origins` (D7).
     #[serde(default)]
     pub origins: Vec<String>,
-    /// Model id patterns (D27). Required (D34): `None` fails validation; it is an
-    /// `Option` only so that the error can say what to write.
+    /// Model id patterns (D27). Required (D34) unless the client has git rights (D41):
+    /// then `None` means no inference.
     pub models: Option<Vec<String>>,
     /// Paid extras this client may use (D28): `web_search`, `nitro`, `plugin:<id>`,
     /// `tool:<type>`.
@@ -110,12 +125,26 @@ pub struct Client {
     /// Token-bucket size and refill per minute (D30).
     #[serde(default = "default_requests_per_minute")]
     pub requests_per_minute: u32,
+    /// Repositories this client may read, as `host/path` patterns (D44).
+    #[serde(default)]
+    pub git_read: Vec<String>,
+    /// Repositories this client may push to, and so also read (D44).
+    #[serde(default)]
+    pub git_push: Vec<String>,
+    /// The same as `requests_per_minute`, for git requests, counted apart (D49).
+    #[serde(default = "default_git_requests_per_minute")]
+    pub git_requests_per_minute: u32,
 }
 
 impl Client {
-    /// The validated model patterns (empty only before validation).
+    /// The validated model patterns; empty for a client without inference.
     pub fn model_patterns(&self) -> &[String] {
         self.models.as_deref().unwrap_or_default()
+    }
+
+    /// Whether the client may use git at all.
+    pub fn has_git_rights(&self) -> bool {
+        !self.git_read.is_empty() || !self.git_push.is_empty()
     }
 }
 
@@ -154,6 +183,10 @@ impl Default for Cors {
 
 fn default_requests_per_minute() -> u32 {
     DEFAULT_REQUESTS_PER_MINUTE
+}
+
+fn default_git_requests_per_minute() -> u32 {
+    DEFAULT_GIT_REQUESTS_PER_MINUTE
 }
 
 fn default_base_url() -> Url {
@@ -224,9 +257,31 @@ impl Config {
     /// case where comparisons are case-insensitive.
     pub fn validate(&mut self) -> Result<(), ValidationError> {
         self.validate_listen()?;
+        if self.upstream.is_none() && self.git.is_none() {
+            return Err(invalid(
+                "upstream",
+                "nothing to serve: configure [upstream] (OpenRouter), [git], or both",
+            ));
+        }
         self.validate_upstream()?;
+        self.validate_git()?;
         self.validate_cors()?;
         self.validate_clients()
+    }
+
+    /// The services this config turns on, for the log.
+    pub fn services(&self) -> &'static str {
+        match (&self.upstream, &self.git) {
+            (Some(_), Some(_)) => "inference, git",
+            (Some(_), None) => "inference",
+            (None, Some(_)) => "git",
+            (None, None) => "-",
+        }
+    }
+
+    /// Whether valet listens on a loopback address, which `[git]` requires (D45).
+    pub fn listens_on_loopback(&self) -> bool {
+        self.listen.iter().all(|l| l.address.ip().is_loopback())
     }
 
     fn validate_listen(&mut self) -> Result<(), ValidationError> {
@@ -272,7 +327,9 @@ impl Config {
     }
 
     fn validate_upstream(&self) -> Result<(), ValidationError> {
-        let u = &self.upstream;
+        let Some(u) = &self.upstream else {
+            return Ok(());
+        };
         if !matches!(u.base_url.scheme(), "http" | "https") {
             return Err(invalid("upstream.base_url", "must be an http or https URL"));
         }
@@ -307,6 +364,37 @@ impl Config {
             }
             _ => Ok(()),
         }
+    }
+
+    fn validate_git(&mut self) -> Result<(), ValidationError> {
+        if self.git.is_some() && !self.listens_on_loopback() {
+            return Err(invalid(
+                "listen[0].address",
+                format!(
+                    "{} is not a loopback address; with [git] valet listens on 127.0.0.1 only",
+                    self.listen[0].address
+                ),
+            ));
+        }
+        let Some(git) = &mut self.git else {
+            return Ok(());
+        };
+        if git.hosts.is_empty() {
+            return Err(invalid(
+                "git.hosts",
+                "must list at least one git host, such as \"github.com\"",
+            ));
+        }
+        let mut seen = HashSet::new();
+        for (i, h) in git.hosts.iter_mut().enumerate() {
+            let key = format!("git.hosts[{i}]");
+            *h = h.to_ascii_lowercase();
+            check_git_host(h).map_err(|m| invalid(&key, m))?;
+            if !seen.insert(h.clone()) {
+                return Err(invalid(key, format!("{h:?} is listed twice")));
+            }
+        }
+        Ok(())
     }
 
     fn validate_cors(&mut self) -> Result<(), ValidationError> {
@@ -372,20 +460,51 @@ impl Config {
                 }
             }
 
-            let Some(models) = &c.models else {
+            for (field, patterns) in [("git_read", &mut c.git_read), ("git_push", &mut c.git_push)]
+            {
+                if patterns.is_empty() {
+                    continue;
+                }
+                let Some(git) = &self.git else {
+                    return Err(invalid(
+                        format!("client[{i}].{field}"),
+                        "needs a [git] table with the hosts",
+                    ));
+                };
+                for (j, p) in patterns.iter_mut().enumerate() {
+                    *p = check_git_pattern(p, &git.hosts)
+                        .map_err(|m| invalid(format!("client[{i}].{field}[{j}]"), m))?;
+                }
+            }
+
+            if self.upstream.is_none() {
+                for (field, used) in [
+                    ("models", c.models.is_some()),
+                    ("extras", !c.extras.is_empty()),
+                ] {
+                    if used {
+                        return Err(invalid(
+                            format!("client[{i}].{field}"),
+                            "needs an [upstream] table with the OpenRouter key",
+                        ));
+                    }
+                }
+            }
+            if c.models.is_none() && !c.has_git_rights() {
                 return Err(invalid(
                     format!("client[{i}].models"),
                     "is required: list the model id patterns this client may call, \
-                     or write models = [\"*\"] for every model",
+                     or write models = [\"*\"] for every model; a client for git only \
+                     has git_read or git_push instead",
                 ));
-            };
-            if models.is_empty() {
+            }
+            if c.models.as_ref().is_some_and(Vec::is_empty) {
                 return Err(invalid(
                     format!("client[{i}].models"),
                     "must list at least one model id pattern, such as \"anthropic/*\"",
                 ));
             }
-            for (j, m) in models.iter().enumerate() {
+            for (j, m) in c.model_patterns().iter().enumerate() {
                 check_model_pattern(m)
                     .map_err(|e| invalid(format!("client[{i}].models[{j}]"), e))?;
             }
@@ -394,11 +513,16 @@ impl Config {
                 check_extra(e).map_err(|m| invalid(format!("client[{i}].extras[{j}]"), m))?;
             }
 
-            if !(1..=MAX_REQUESTS_PER_MINUTE).contains(&c.requests_per_minute) {
-                return Err(invalid(
-                    format!("client[{i}].requests_per_minute"),
-                    format!("must be between 1 and {MAX_REQUESTS_PER_MINUTE}"),
-                ));
+            for (field, rate) in [
+                ("requests_per_minute", c.requests_per_minute),
+                ("git_requests_per_minute", c.git_requests_per_minute),
+            ] {
+                if !(1..=MAX_REQUESTS_PER_MINUTE).contains(&rate) {
+                    return Err(invalid(
+                        format!("client[{i}].{field}"),
+                        format!("must be between 1 and {MAX_REQUESTS_PER_MINUTE}"),
+                    ));
+                }
             }
         }
         Ok(())
@@ -420,6 +544,68 @@ fn check_model_pattern(p: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A `[git].hosts` entry, already lowercase: `name` or `name:port` (D45). An IP address
+/// is refused here because the HTTP client connects to one without asking the resolver
+/// that keeps git away from private addresses (S13). `url`'s own parser decides, so
+/// that forms like `127.1` and `0x7f000001` count as addresses too.
+fn check_git_host(h: &str) -> Result<(), String> {
+    let (name, port) = match h.rsplit_once(':') {
+        Some((name, port)) if !h.ends_with(']') => (name, Some(port)),
+        _ => (h, None),
+    };
+    let parsed = Host::parse(name);
+    if matches!(parsed, Ok(Host::Ipv4(_) | Host::Ipv6(_))) {
+        return Err(format!("{h:?} is an IP address; use the host's name"));
+    }
+    // `url` allows more in a name than DNS does, `*` for one.
+    let is_name = matches!(parsed, Ok(Host::Domain(d)) if d == name)
+        && !h.contains('/')
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'));
+    if !is_name {
+        return Err(format!(
+            "{h:?} is not a host name such as \"github.com\" (no scheme, path or `*`)"
+        ));
+    }
+    match port {
+        None => Ok(()),
+        Some("443") => Err(format!("{h:?}: 443 is the default port; leave it out")),
+        // `parse` alone would also take "+22" and "022", which no URL is written with.
+        Some(p) if p.parse::<u16>().is_ok_and(|n| n > 0 && n.to_string() == p) => Ok(()),
+        Some(_) => Err(format!("{h:?}: not a port number")),
+    }
+}
+
+/// A `git_read` or `git_push` entry (D44): `host/path`, where `*` in the path matches
+/// any run of characters. Returned with the host in lower case; the path's case counts.
+fn check_git_pattern(p: &str, hosts: &[String]) -> Result<String, String> {
+    let Some((host, path)) = p.split_once('/').filter(|(_, path)| !path.is_empty()) else {
+        return Err(format!(
+            "{p:?} is not host/path, such as \"github.com/owner/repo\" or \"github.com/*\""
+        ));
+    };
+    let host = host.to_ascii_lowercase();
+    if !hosts.contains(&host) {
+        return Err(format!("{host:?} must also be listed in [git].hosts"));
+    }
+    if !path.bytes().all(|b| (0x21..=0x7e).contains(&b)) || path.contains(['%', '\\']) {
+        return Err(format!(
+            "{p:?}: printable ASCII without spaces, `%` or `\\` only"
+        ));
+    }
+    // Such a request is refused, so the pattern would never match (D43).
+    if path
+        .trim_end_matches('/')
+        .split('/')
+        .any(|s| matches!(s, "" | "." | ".."))
+    {
+        return Err(format!("{p:?}: no empty, `.` or `..` part in the path"));
+    }
+    Ok(format!("{host}/{path}"))
 }
 
 /// An `extras` entry (D28).
@@ -518,6 +704,10 @@ models = ["*"]
         c.validate().map(|()| c)
     }
 
+    fn upstream(c: &Config) -> &Upstream {
+        c.upstream.as_ref().expect("has [upstream]")
+    }
+
     /// Validate `text` and return the key the error names.
     fn error_key(text: &str) -> String {
         validated(text).expect_err("should be invalid").key
@@ -527,7 +717,10 @@ models = ["*"]
     fn valid_config_loads() {
         let c = validated(VALID).unwrap();
         assert_eq!(c.listen[0].address.to_string(), "127.0.0.1:8080");
-        assert_eq!(c.upstream.base_url.as_str(), "https://openrouter.ai/api/v1");
+        assert_eq!(
+            upstream(&c).base_url.as_str(),
+            "https://openrouter.ai/api/v1"
+        );
         assert_eq!(c.client[0].name, "waos");
     }
 
@@ -547,8 +740,11 @@ models = ["*"]
             "60303AE22B998861BCE3B28F33EEC1BE758A213C86C93C076DBE9F558C11C752",
         );
         let c = validated(&text).unwrap();
-        assert_eq!(c.upstream.referer.as_deref(), Some("https://example.local"));
-        assert_eq!(c.upstream.title.as_deref(), Some("valet"));
+        assert_eq!(
+            upstream(&c).referer.as_deref(),
+            Some("https://example.local")
+        );
+        assert_eq!(upstream(&c).title.as_deref(), Some("valet"));
         assert_eq!(c.cors.max_age_seconds, 600);
         assert_eq!(c.client.len(), 2);
         let (cli, waos) = (&c.client[0], &c.client[1]);
@@ -795,10 +991,10 @@ models = ["*"]
     #[test]
     fn attribution_is_optional() {
         let c = validated(VALID).unwrap();
-        assert_eq!(c.upstream.referer, None);
-        assert_eq!(c.upstream.title, None);
+        assert_eq!(upstream(&c).referer, None);
+        assert_eq!(upstream(&c).title, None);
         let c = validated(&with_upstream_line("title = \"My Agent 2\"")).unwrap();
-        assert_eq!(c.upstream.title.as_deref(), Some("My Agent 2"));
+        assert_eq!(upstream(&c).title.as_deref(), Some("My Agent 2"));
     }
 
     #[test]
@@ -812,7 +1008,7 @@ models = ["*"]
         ))
         .unwrap();
         assert_eq!(
-            c.upstream.referer.as_deref(),
+            upstream(&c).referer.as_deref(),
             Some("http://localhost:3000/app")
         );
     }
@@ -1033,5 +1229,202 @@ models = ["*"]
         let missing = Path::new("/nonexistent/valet.toml");
         let err = load(missing).unwrap_err().to_string();
         assert!(err.contains("/nonexistent/valet.toml"), "{err}");
+    }
+
+    /// A valid config for git only; tests modify one thing at a time.
+    const GIT: &str = r#"
+[[listen]]
+address = "127.0.0.1:8080"
+hosts = ["127.0.0.1:8080"]
+
+[git]
+hosts = ["GitHub.com", "git.example:8443"]
+
+[[client]]
+name = "git"
+token_sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+git_read = ["GitHub.com/Owner/*"]
+"#;
+
+    /// `GIT` with `[upstream]` too.
+    fn both() -> String {
+        GIT.replace("[git]", "[upstream]\nkey_env = \"K\"\n\n[git]")
+    }
+
+    #[test]
+    fn git_only_loads_with_defaults() {
+        let c = validated(GIT).unwrap();
+        assert!(c.upstream.is_none());
+        assert_eq!(
+            c.git.as_ref().unwrap().hosts,
+            ["github.com", "git.example:8443"]
+        );
+        assert_eq!(c.services(), "git");
+        let client = &c.client[0];
+        // The host's case is dropped, the path's is kept.
+        assert_eq!(client.git_read, ["github.com/Owner/*"]);
+        assert!(client.git_push.is_empty());
+        assert!(client.has_git_rights());
+        assert!(client.models.is_none());
+        assert_eq!(client.git_requests_per_minute, 300);
+    }
+
+    #[test]
+    fn a_config_without_git_gives_no_git_rights() {
+        let c = validated(VALID).unwrap();
+        assert!(c.git.is_none());
+        assert_eq!(c.services(), "inference");
+        assert!(!c.client[0].has_git_rights());
+    }
+
+    #[test]
+    fn both_services_and_one_client_for_both() {
+        let c = validated(&both().replace("git_read", "models = [\"*\"]\ngit_read")).unwrap();
+        assert_eq!(c.services(), "inference, git");
+        assert!(c.client[0].has_git_rights());
+        assert_eq!(c.client[0].model_patterns(), ["*"]);
+    }
+
+    /// The PRD's git example loads with the rest of its config.
+    #[test]
+    fn prd_git_example_loads() {
+        let prd = include_str!("../docs/PRD.md");
+        let block = |from: &str| {
+            let start = prd.find(from).expect("PRD has the example") + 8;
+            &prd[start..start + prd[start..].find("```").unwrap()]
+        };
+        let text = format!(
+            "{}{}",
+            block("```toml\n[[listen]]"),
+            block("```toml\n[git]")
+        )
+        .replace("<hash>", &"a".repeat(64));
+        let c = validated(&text).unwrap();
+        let git = c.client.last().unwrap();
+        assert_eq!(git.name, "rig-waos-git");
+        assert_eq!(git.git_push, ["github.com/karlll/scratch"]);
+        assert!(git.models.is_none());
+    }
+
+    #[test]
+    fn one_service_is_required() {
+        let text = GIT.replace(
+            "[git]\nhosts = [\"GitHub.com\", \"git.example:8443\"]\n",
+            "",
+        );
+        let err = validated(&text).unwrap_err();
+        assert_eq!(err.key, "upstream");
+        assert!(err.message.contains("[git]"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_clients_rights_need_their_service() {
+        for (field, line) in [
+            ("models", "models = [\"*\"]"),
+            ("extras", "extras = [\"nitro\"]"),
+        ] {
+            let text = GIT.replace("git_read", &format!("{line}\ngit_read"));
+            assert_eq!(error_key(&text), format!("client[0].{field}"));
+        }
+        for field in ["git_read", "git_push"] {
+            let text = client_with(&format!("{field} = [\"github.com/*\"]"));
+            assert_eq!(error_key(&text), format!("client[0].{field}"));
+        }
+    }
+
+    #[test]
+    fn a_client_needs_some_right() {
+        let text = both().replace("git_read = [\"GitHub.com/Owner/*\"]\n", "");
+        let err = validated(&text).unwrap_err();
+        assert_eq!(err.key, "client[0].models");
+        assert!(err.message.contains("git_read"), "{}", err.message);
+    }
+
+    #[test]
+    fn git_hosts_are_names() {
+        let with = |list: &str| GIT.replace("\"GitHub.com\", \"git.example:8443\"", list);
+        assert_eq!(error_key(&with("")), "git.hosts");
+        for (bad, hint) in [
+            ("127.0.0.1", "IP address"),
+            ("127.1", "IP address"),
+            ("0x7f000001", "IP address"),
+            ("2130706433", "IP address"),
+            ("10.0.0.1:8443", "IP address"),
+            ("[::1]", "IP address"),
+            ("[::1]:8443", "IP address"),
+            ("https://github.com", "not a host name"),
+            ("github.com/karlll", "not a host name"),
+            ("*.github.com", "not a host name"),
+            ("github.com.", "not a host name"),
+            ("user@github.com", "not a host name"),
+            ("git%68ub.com", "not a host name"),
+            ("gïthub.com", "not a host name"),
+            ("", "not a host name"),
+            ("github.com:443", "default port"),
+            ("github.com:0", "port number"),
+            ("github.com:022", "port number"),
+            ("github.com:", "port number"),
+        ] {
+            let err = validated(&with(&format!("\"github.com\", {bad:?}"))).unwrap_err();
+            assert_eq!(err.key, "git.hosts[1]", "{bad}");
+            assert!(err.message.contains(hint), "{bad}: {}", err.message);
+        }
+        let err = validated(&with("\"github.com\", \"GITHUB.com\"")).unwrap_err();
+        assert!(err.message.contains("twice"), "{}", err.message);
+    }
+
+    #[test]
+    fn git_patterns_are_checked() {
+        let with = |p: &str| GIT.replace("GitHub.com/Owner/*", p);
+        for ok in [
+            "github.com/*",
+            "github.com/a/b",
+            "github.com/a/b.git",
+            "github.com/a/b/",
+            "git.example:8443/x",
+        ] {
+            assert!(validated(&with(ok)).is_ok(), "{ok}");
+        }
+        for (bad, hint) in [
+            ("github.com", "host/path"),
+            ("github.com/", "host/path"),
+            ("*", "host/path"),
+            ("*/x", "[git].hosts"),
+            ("gitlab.com/x", "[git].hosts"),
+            ("git.example/x", "[git].hosts"),
+            ("github.com/a b", "printable ASCII"),
+            ("github.com/a%2fb", "printable ASCII"),
+            ("github.com/a/../b", "`..`"),
+            ("github.com//b", "`..`"),
+        ] {
+            let err = validated(&with(bad)).unwrap_err();
+            assert_eq!(err.key, "client[0].git_read[0]", "{bad}");
+            assert!(err.message.contains(hint), "{bad}: {}", err.message);
+        }
+        let push = GIT.replace("git_read", "git_push = [\"x\"]\ngit_read");
+        assert_eq!(error_key(&push), "client[0].git_push[0]");
+    }
+
+    #[test]
+    fn git_needs_a_loopback_listener() {
+        let lan = "address = \"192.168.1.5:8080\"";
+        let loopback = "address = \"127.0.0.1:8080\"";
+        assert_eq!(error_key(&GIT.replace(loopback, lan)), "listen[0].address");
+        // Without [git] such an address is still accepted.
+        assert!(validated(&VALID.replace(loopback, lan)).is_ok());
+        let v6 = GIT.replace(loopback, "address = \"[::1]:8080\"");
+        assert!(validated(&v6).is_ok());
+    }
+
+    #[test]
+    fn git_requests_per_minute_is_bounded() {
+        for bad in ["0", "100001"] {
+            let text = format!("{GIT}git_requests_per_minute = {bad}\n");
+            assert_eq!(
+                error_key(&text),
+                "client[0].git_requests_per_minute",
+                "{bad}"
+            );
+        }
     }
 }

@@ -284,6 +284,9 @@ mod tests {
             models: Some(models.iter().map(|s| s.to_string()).collect()),
             extras: extras.iter().map(|s| s.to_string()).collect(),
             requests_per_minute: 60,
+            git_read: vec![],
+            git_push: vec![],
+            git_requests_per_minute: 300,
         })
     }
 

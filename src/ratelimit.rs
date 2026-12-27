@@ -3,18 +3,19 @@
 //! Each bucket holds up to `requests_per_minute` tokens and refills continuously at that
 //! rate; every bucket starts full. A request takes one token at pipeline step 8, after
 //! every other check passed. The current time is passed in, so tests need no clock.
+//!
+//! Inference and git each have a [`Limiter`] of their own (D49), so that one cannot use up
+//! the other's requests.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use crate::config::Client;
-
 /// Slack for float rounding before rounding seconds up, so that exactly 60.0 s never
 /// shows as 61.
 const EPSILON: f64 = 1e-9;
 
-/// Every client's bucket, by client name.
+/// Every client's bucket for one service, by client name.
 pub struct Limiter {
     buckets: Mutex<HashMap<String, Bucket>>,
 }
@@ -76,17 +77,17 @@ impl Bucket {
 }
 
 impl Limiter {
-    /// A full bucket for every client.
-    pub fn new(clients: &[Client]) -> Limiter {
-        let buckets = clients
-            .iter()
-            .map(|c| {
+    /// A full bucket for every client, given as name and requests per minute.
+    pub fn new<'a>(rates: impl IntoIterator<Item = (&'a str, u32)>) -> Limiter {
+        let buckets = rates
+            .into_iter()
+            .map(|(name, per_minute)| {
                 let bucket = Bucket {
-                    tokens: f64::from(c.requests_per_minute),
+                    tokens: f64::from(per_minute),
                     last: None,
-                    per_minute: c.requests_per_minute,
+                    per_minute,
                 };
-                (c.name.clone(), bucket)
+                (name.to_owned(), bucket)
             })
             .collect();
         Limiter {
@@ -122,12 +123,11 @@ impl Limiter {
     /// After a reload (D36): a remaining client keeps its bucket, its tokens capped at
     /// the new rate, and refills at the new rate from now on; a new client starts full;
     /// a removed client's bucket goes.
-    pub fn reconfigure(&self, clients: &[Client]) {
+    pub fn reconfigure<'a>(&self, rates: impl IntoIterator<Item = (&'a str, u32)>) {
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let mut old = std::mem::take(&mut *buckets);
-        for c in clients {
-            let per_minute = c.requests_per_minute;
-            let bucket = match old.remove(&c.name) {
+        for (name, per_minute) in rates {
+            let bucket = match old.remove(name) {
                 // Used before: keep what is left.
                 Some(b) if b.last.is_some() => Bucket {
                     tokens: b.tokens.min(f64::from(per_minute)),
@@ -141,7 +141,7 @@ impl Limiter {
                     per_minute,
                 },
             };
-            buckets.insert(c.name.clone(), bucket);
+            buckets.insert(name.to_owned(), bucket);
         }
     }
 
@@ -160,16 +160,8 @@ mod tests {
 
     use super::*;
 
-    fn client(name: &str, per_minute: u32) -> Client {
-        let text = format!(
-            "name = {name:?}\ntoken_sha256 = \"{}\"\nmodels = [\"*\"]\nrequests_per_minute = {per_minute}",
-            "0".repeat(64)
-        );
-        toml::from_str(&text).unwrap()
-    }
-
     fn limiter(per_minute: u32) -> Limiter {
-        Limiter::new(&[client("a", per_minute), client("b", per_minute)])
+        Limiter::new([("a", per_minute), ("b", per_minute)])
     }
 
     fn allowed(v: Verdict) -> State {
@@ -296,10 +288,10 @@ mod tests {
             l.take("a", t);
         }
         // 7 left; at 20 per minute the count carries over.
-        l.reconfigure(&[client("a", 20), client("b", 10)]);
+        l.reconfigure([("a", 20), ("b", 10)]);
         assert_eq!(l.peek("a", t).unwrap().remaining, 7);
         // At 5 per minute it is capped at the new bucket size.
-        l.reconfigure(&[client("a", 5), client("b", 10)]);
+        l.reconfigure([("a", 5), ("b", 10)]);
         let s = l.peek("a", t).unwrap();
         assert_eq!(
             s,
@@ -322,7 +314,7 @@ mod tests {
     #[test]
     fn reconfigure_raises_an_unused_bucket_to_the_new_rate() {
         let l = limiter(10);
-        l.reconfigure(&[client("a", 30), client("b", 10)]);
+        l.reconfigure([("a", 30), ("b", 10)]);
         assert_eq!(allowed(l.take("a", Instant::now())).remaining, 29);
     }
 
@@ -331,7 +323,7 @@ mod tests {
         let l = limiter(10);
         let t = Instant::now();
         l.take("b", t);
-        l.reconfigure(&[client("a", 10), client("c", 4)]);
+        l.reconfigure([("a", 10), ("c", 4)]);
         assert_eq!(
             l.peek("c", t),
             Some(State {

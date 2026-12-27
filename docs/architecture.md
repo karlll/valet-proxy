@@ -36,7 +36,8 @@ after the token matched. The policy part of step 7 is `policy::Policy::check_bod
 (`src/policy.rs`; one `Policy` per client, built with the config and held in `Live`), which
 `forward` runs on the parsed body for chat and Responses; the bytes go upstream as the
 client sent them. Step 8 is `ratelimit::Limiter` (`src/ratelimit.rs`, one bucket per
-client, held in `AppState`), which `forward` asks for a token after step 7.
+client, held in `AppState`), which `forward` asks for a token after step 7. Git has a
+second `Limiter` beside it (D49).
 
 ## 2a. Reload
 
@@ -157,6 +158,13 @@ plus `[upstream] referer` and `title` (M1), the client keys `origins`, `models`,
 error. These rules are enforced at load time
 (`src/config.rs`; startup fails otherwise, naming the file and the key):
 
+- `[upstream]`, `[git]` or both (D41). Without `[upstream]` valet needs no key, the `/v1`
+  paths answer 404 and their preflights 403. `[git]` and the clients' git keys are loaded
+  and checked; the paths they are for are *(planned, M5)*.
+- `[git].hosts` is not empty and holds names, with a port only if it is not 443; an IP
+  address in any form `url` understands is refused, since the HTTP client would connect to
+  it without asking the resolver (S13). With `[git]`, `[[listen]]` is a loopback address
+  (D45).
 - Exactly one of `key_env` or `key_file` (D13). A `key_file` must not be readable by
   group or others (`0600` or `0400`); the key must be visible ASCII.
 - Exactly one `[[listen]]` until M4, with non-empty `hosts`, and not on `0.0.0.0` or `::`.
@@ -168,7 +176,12 @@ error. These rules are enforced at load time
   path or trailing slash, no default port, lower case (S11). `allow_headers` and
   `expose_headers` are header names without `*`.
 - At least one `[[client]]`; unique names; `token_sha256` is 64 hex characters.
-- Each client has a non-empty `models` (D34): patterns of printable ASCII without spaces
+- Each client has a right to something (D41): `models`, `git_read` or `git_push`. `models`
+  and `extras` need `[upstream]`, the git keys need `[git]`.
+- `git_read` and `git_push` are `host/path` patterns (D44) whose host is in
+  `[git].hosts`; no empty, `.` or `..` part and no `%`, since no request with those is let
+  through. `git_requests_per_minute` is 1 to 100 000, default 300 (D49).
+- `models`, where there is one, is not empty (D34): patterns of printable ASCII without spaces
   or `:`, where `*` matches any run of characters (D27).
 - `extras` entries are `web_search`, `nitro`, `plugin:<id>` or `tool:<type>` (D28);
   `plugin:web`, the web-search tool types and `tool:function` are refused with a hint.
@@ -178,6 +191,8 @@ error. These rules are enforced at load time
   8). `[log] format` picks the subscriber in `main`, after the config
   loads (errors before that go to stderr as plain text). `models` and `extras`
   also filter `/v1/models` (D32).
+- A reload may add or remove either service. One that adds `[git]` to a valet running on
+  an address that is not loopback fails, since the running `[[listen]]` stays.
 - On SIGHUP (D36, § 2a) the file and the key are loaded and checked by these same
   rules. `[[client]]`, `[cors]` and `[upstream]` (key included) apply to new requests;
   `[[listen]]` and `[log]` keep their running values and a change to them is logged as

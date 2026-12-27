@@ -145,6 +145,11 @@ pub fn load(upstream: &Upstream) -> Result<UpstreamKey, KeyError> {
     load_with_env(upstream, |name| std::env::var(name))
 }
 
+/// [`load`] for a config that may have no `[upstream]`, and then has no key (D41).
+pub fn load_optional(upstream: Option<&Upstream>) -> Result<Option<UpstreamKey>, KeyError> {
+    upstream.map(load).transpose()
+}
+
 /// [`load`] with the environment lookup passed in, so tests need not change the
 /// process environment.
 pub fn load_with_env(

@@ -52,6 +52,11 @@ pub struct ConfigBuilder {
     /// The browser client's lines after its name and hash; `origins` and `models` by
     /// default.
     pub browser_client: String,
+    /// Whether the config has `[upstream]`. Without it, `client` and `browser_client`
+    /// must give git rights instead of models.
+    pub inference: bool,
+    /// `[git].hosts`; without any there is no `[git]`.
+    pub git_hosts: Vec<String>,
     /// Extra raw TOML appended at the end (e.g. more `[[client]]` tables).
     pub extra: String,
 }
@@ -68,6 +73,8 @@ impl Default for ConfigBuilder {
             upstream_extra: String::new(),
             client: "models = [\"*\"]".into(),
             browser_client: format!("origins = [{WAOS:?}, {DEV:?}]\nmodels = [\"*\"]"),
+            inference: true,
+            git_hosts: Vec::new(),
             extra: String::new(),
         }
     }
@@ -97,17 +104,23 @@ impl ConfigBuilder {
             .map(|h| format!("{h:?}"))
             .collect::<Vec<_>>()
             .join(", ");
+        let mut services = String::new();
+        if self.inference {
+            services += &format!(
+                "[upstream]\nbase_url = \"{}\"\n{}\n{}\n",
+                self.base_url, self.key, self.upstream_extra
+            );
+        }
+        if !self.git_hosts.is_empty() {
+            services += &format!("[git]\nhosts = {:?}\n", self.git_hosts);
+        }
         let text = format!(
             r#"
 [[listen]]
 address = "{addr}"
 hosts = [{hosts}]
 
-[upstream]
-base_url = "{base_url}"
-{key}
-{upstream_extra}
-
+{services}
 [cors]
 origins = [{origins}]
 
@@ -121,9 +134,6 @@ name = "browser"
 token_sha256 = "{BROWSER_TOKEN_SHA256}"
 {browser_client}
 {extra}"#,
-            base_url = self.base_url,
-            key = self.key,
-            upstream_extra = self.upstream_extra,
             client = self.client,
             browser_client = self.browser_client,
             extra = self.extra,
@@ -146,6 +156,12 @@ impl Drop for TestValet {
     }
 }
 
+/// `key` as the config's key; `None` without `[upstream]`.
+fn test_key(config: &Config, key: &str) -> Option<key::UpstreamKey> {
+    let upstream = config.upstream.as_ref()?;
+    Some(key::load_with_env(upstream, |_| Ok(key.to_owned())).unwrap())
+}
+
 pub async fn spawn_valet(builder: &ConfigBuilder) -> TestValet {
     spawn_valet_timeouts(builder, Timeouts::default()).await
 }
@@ -155,7 +171,7 @@ pub async fn spawn_valet_timeouts(builder: &ConfigBuilder, timeouts: Timeouts) -
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = builder.build(addr);
-    let key = key::load_with_env(&config.upstream, |_| Ok(TEST_KEY.to_owned())).unwrap();
+    let key = test_key(&config, TEST_KEY);
     let state = AppState::new(config, key).with_timeouts(timeouts);
     let app = valet_proxy::app(state.clone());
     let task = tokio::spawn(async move {
@@ -249,7 +265,7 @@ impl TestValet {
     /// SIGHUP would after loading them.
     pub fn reload(&self, builder: &ConfigBuilder, key: &str) -> valet_proxy::Reloaded {
         let config = builder.build(self.addr);
-        let key = key::load_with_env(&config.upstream, |_| Ok(key.to_owned())).unwrap();
+        let key = test_key(&config, key);
         self.state.reload(config, key)
     }
 

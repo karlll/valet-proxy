@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::ROUTES;
-use crate::config::Cors;
+use crate::config::{Config, Cors};
 
 /// Chrome's older Private Network Access scheme; answered for older versions (PRD).
 const REQUEST_PRIVATE_NETWORK: HeaderName =
@@ -56,9 +56,10 @@ pub fn preflight(
     req_headers: &HeaderMap,
     path: &str,
     origin: Option<&HeaderValue>,
-    cors: &Cors,
+    config: &Config,
 ) -> Response {
-    match check_preflight(req_headers, path, origin, cors) {
+    let cors = &config.cors;
+    match check_preflight(req_headers, path, origin, config) {
         Ok(origin) => {
             let mut resp = StatusCode::NO_CONTENT.into_response();
             let h = resp.headers_mut();
@@ -105,7 +106,7 @@ fn check_preflight<'a>(
     req_headers: &HeaderMap,
     path: &str,
     origin: Option<&'a HeaderValue>,
-    cors: &Cors,
+    config: &Config,
 ) -> Result<&'a HeaderValue, PreflightRefusal> {
     let origin = origin.ok_or(PreflightRefusal::NoOrigin)?;
     let method = req_headers
@@ -114,7 +115,8 @@ fn check_preflight<'a>(
         .ok_or(PreflightRefusal::NoRequestMethod)?;
     let route_methods: Vec<&Method> = ROUTES
         .iter()
-        .filter(|(p, _)| *p == path)
+        // Without [upstream] there are no such routes (D41).
+        .filter(|(p, _)| config.upstream.is_some() && *p == path)
         .map(|(_, m)| m)
         .collect();
     if route_methods.is_empty() {
@@ -133,7 +135,7 @@ fn check_preflight<'a>(
             .filter(|n| !n.is_empty())
         {
             let name = name.to_ascii_lowercase();
-            if !cors.allow_headers.contains(&name) {
+            if !config.cors.allow_headers.contains(&name) {
                 return Err(PreflightRefusal::HeaderNotAllowed(name));
             }
         }

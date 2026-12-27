@@ -44,6 +44,8 @@ struct Inner {
     http: reqwest::Client,
     /// Every client's rate-limit bucket (D30), reconfigured in place on reload (D36).
     limiter: Limiter,
+    /// The same for git requests (D49).
+    git_limiter: Limiter,
 }
 
 /// Everything a reload replaces (D36). Built from a validated config and its key.
@@ -51,14 +53,17 @@ struct Inner {
 /// a request sees one config from start to end (plan choice 1).
 pub struct Live {
     pub config: Config,
-    pub key: UpstreamKey,
+    /// `Some` exactly when the config has `[upstream]`.
+    pub key: Option<UpstreamKey>,
     /// Each client's [`Policy`], by name.
     policies: HashMap<String, Policy>,
 }
 
 impl Live {
-    /// `config` must have passed [`Config::validate`].
-    pub fn new(config: Config, key: UpstreamKey) -> Live {
+    /// `config` must have passed [`Config::validate`], and `key` come from its
+    /// `[upstream]`.
+    pub fn new(config: Config, key: Option<UpstreamKey>) -> Live {
+        debug_assert_eq!(config.upstream.is_some(), key.is_some());
         Live {
             policies: config
                 .client
@@ -87,14 +92,15 @@ pub struct Reloaded {
 
 impl AppState {
     /// `config` must have passed [`Config::validate`]. Timeouts are D24's defaults.
-    pub fn new(config: Config, key: UpstreamKey) -> Self {
+    pub fn new(config: Config, key: Option<UpstreamKey>) -> Self {
         Self::build(Live::new(config, key), Timeouts::default())
     }
 
     fn build(live: Live, timeouts: Timeouts) -> Self {
         AppState(Arc::new(Inner {
             http: upstream::client(&timeouts),
-            limiter: Limiter::new(&live.config.client),
+            limiter: Limiter::new(rates(&live.config)),
+            git_limiter: Limiter::new(git_rates(&live.config)),
             live: RwLock::new(Arc::new(live)),
             timeouts,
         }))
@@ -125,7 +131,7 @@ impl AppState {
     /// over by client name. `[[listen]]` and `[log]` are not reloaded: the snapshot keeps
     /// the ones valet started with, and [`Reloaded::needs_restart`] names those that
     /// differ in `config`.
-    pub fn reload(&self, mut config: Config, key: UpstreamKey) -> Reloaded {
+    pub fn reload(&self, mut config: Config, key: Option<UpstreamKey>) -> Reloaded {
         let mut live = self.0.live.write().unwrap_or_else(|e| e.into_inner());
         // `[[listen]]` and `[log]` stay as valet started (D36): the running snapshot
         // always holds those, so compare with it and carry them over.
@@ -142,7 +148,8 @@ impl AppState {
             clients: config.client.len(),
             needs_restart,
         };
-        self.0.limiter.reconfigure(&config.client);
+        self.0.limiter.reconfigure(rates(&config));
+        self.0.git_limiter.reconfigure(git_rates(&config));
         *live = Arc::new(Live::new(config, key));
         reloaded
     }
@@ -156,7 +163,16 @@ impl AppState {
         let loaded = config::load(path)
             .map_err(|e| e.to_string())
             .and_then(|config| {
-                let key = key::load(&config.upstream).map_err(|e| e.to_string())?;
+                // `config` has its own [[listen]], but valet keeps the running one, and
+                // git is served on loopback only (D45).
+                if config.git.is_some() && !self.live().config.listens_on_loopback() {
+                    return Err(format!(
+                        "{}: [git] needs valet to listen on 127.0.0.1; restart valet for the new [[listen]]",
+                        path.display()
+                    ));
+                }
+                let key =
+                    key::load_optional(config.upstream.as_ref()).map_err(|e| e.to_string())?;
                 Ok((config, key))
             });
         let (config, key) = match loaded {
@@ -167,11 +183,13 @@ impl AppState {
             }
         };
         let origins = config.cors.origins.len();
+        let services = config.services();
         let reloaded = self.reload(config, key);
         tracing::info!(
             config = %path.display(),
             clients = reloaded.clients,
             origins,
+            services,
             "config reloaded",
         );
         for &table in &reloaded.needs_restart {
@@ -192,9 +210,14 @@ impl AppState {
         &self.0.timeouts
     }
 
-    /// The per-client rate limiter.
+    /// The per-client rate limiter for inference.
     pub fn limiter(&self) -> &Limiter {
         &self.0.limiter
+    }
+
+    /// The per-client rate limiter for git requests (D49).
+    pub fn git_limiter(&self) -> &Limiter {
+        &self.0.git_limiter
     }
 
     /// The shared upstream HTTP client.
@@ -203,7 +226,18 @@ impl AppState {
     }
 }
 
-/// valet's routes: path and method (S5). The router and the preflight check both read
+fn rates(config: &Config) -> impl Iterator<Item = (&str, u32)> {
+    let clients = config.client.iter();
+    clients.map(|c| (c.name.as_str(), c.requests_per_minute))
+}
+
+fn git_rates(config: &Config) -> impl Iterator<Item = (&str, u32)> {
+    let clients = config.client.iter();
+    clients.map(|c| (c.name.as_str(), c.git_requests_per_minute))
+}
+
+/// valet's routes for inference: path and method (S5). They exist only with `[upstream]`
+/// (D41). The router and the preflight check both read
 /// this table, so a preflight is allowed exactly for what a real request may do.
 pub const ROUTES: &[(&str, Method)] = &[
     ("/v1/chat/completions", Method::POST),

@@ -150,7 +150,11 @@ async fn forward_inner(
     let method = req.method().clone();
     // The request's snapshot (plan choice 1): config, key and policy from one reload.
     let live = crate::pipeline::snapshot(state, &req);
-    let base = live.config.upstream.base_url.as_str().trim_end_matches('/');
+    // `auth` has answered 404 without [upstream] (D41).
+    let (Some(upstream_config), Some(key)) = (&live.config.upstream, &live.key) else {
+        return ApiError::not_found().into_response();
+    };
+    let base = upstream_config.base_url.as_str().trim_end_matches('/');
     let mut url = format!("{base}/{}", endpoint.upstream_path);
     if !endpoint.reads_body
         && let Some(query) = req.uri().query()
@@ -171,9 +175,8 @@ async fn forward_inner(
     let mut outgoing = state
         .http()
         .request(method, url)
-        .header(AUTHORIZATION, live.key.bearer());
+        .header(AUTHORIZATION, key.bearer());
     // Attribution from config only (D5); the client's own values were never copied.
-    let upstream_config = &live.config.upstream;
     for (name, value) in [
         ("http-referer", &upstream_config.referer),
         ("x-title", &upstream_config.title),

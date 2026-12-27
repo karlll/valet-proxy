@@ -204,3 +204,99 @@ async fn a_listen_change_does_not_apply_until_restart() {
     assert_eq!(r.status, 421);
     assert_eq!(v.send(chat(TOKEN)).await.status, 200);
 }
+
+/// Both services on, each client with models and git rights.
+fn both(up: &FakeUpstream) -> ConfigBuilder {
+    ConfigBuilder {
+        git_hosts: vec!["github.com".into()],
+        client: "models = [\"*\"]\ngit_read = [\"github.com/*\"]".into(),
+        ..builder(up)
+    }
+}
+
+/// Git only: neither client may use models.
+fn git_only(up: &FakeUpstream) -> ConfigBuilder {
+    ConfigBuilder {
+        inference: false,
+        client: "git_read = [\"github.com/*\"]".into(),
+        browser_client: "git_read = [\"github.com/*\"]".into(),
+        ..both(up)
+    }
+}
+
+#[tokio::test]
+async fn upstream_and_git_can_be_added_and_removed() {
+    let up = spawn_upstream(ok_json()).await;
+    let v = spawn_valet(&builder(&up)).await;
+    assert_eq!(v.state.live().config.services(), "inference");
+    assert_eq!(v.send(chat(TOKEN)).await.status, 200);
+
+    v.reload(&both(&up), TEST_KEY);
+    assert_eq!(v.state.live().config.services(), "inference, git");
+    assert_eq!(v.send(chat(TOKEN)).await.status, 200);
+
+    v.reload(&git_only(&up), TEST_KEY);
+    assert_eq!(v.state.live().config.services(), "git");
+    assert!(v.state.live().key.is_none());
+    assert_eq!(v.send(chat(TOKEN)).await.status, 404);
+
+    v.reload(&builder(&up), TEST_KEY);
+    assert_eq!(v.state.live().config.services(), "inference");
+    assert_eq!(v.send(chat(TOKEN)).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_client_keeps_both_its_buckets() {
+    use std::time::Instant;
+    let up = spawn_upstream(ok_json()).await;
+    let v = spawn_valet(&both(&up)).await;
+    let left = |l: &valet_proxy::ratelimit::Limiter| l.peek("test", Instant::now()).unwrap();
+    assert_eq!(v.send(chat(TOKEN)).await.status, 200);
+    // Taking from one bucket leaves the other alone.
+    assert_eq!(left(v.state.limiter()).remaining, 59);
+    assert_eq!(left(v.state.git_limiter()).remaining, 300);
+    for _ in 0..100 {
+        v.state.git_limiter().take("test", Instant::now());
+    }
+
+    v.reload(&both(&up), TEST_KEY);
+    // A token or two may have been refilled meanwhile.
+    assert!((200..210).contains(&left(v.state.git_limiter()).remaining));
+    assert!((59..=60).contains(&left(v.state.limiter()).remaining));
+}
+
+/// `[git]` is served on loopback only (D45). A reload keeps the running `[[listen]]`, so
+/// one that adds `[git]` to a valet listening elsewhere fails, though the new file is
+/// valid in itself.
+#[test]
+fn a_reload_cannot_add_git_to_a_valet_that_is_not_on_loopback() {
+    let config = |address: &str, services: &str, client: &str| {
+        format!(
+            "[[listen]]\naddress = \"{address}\"\nhosts = [\"x\"]\n{services}\n[[client]]\nname = \"c\"\ntoken_sha256 = \"{TOKEN_SHA256}\"\n{client}\n"
+        )
+    };
+    let running = config(
+        "192.168.1.5:8080",
+        "[upstream]\nkey_env = \"K\"",
+        "models = [\"*\"]",
+    );
+    let mut running = valet_proxy::config::parse(&running).unwrap();
+    running.validate().unwrap();
+    let key = valet_proxy::key::load_with_env(running.upstream.as_ref().unwrap(), |_| {
+        Ok(TEST_KEY.to_owned())
+    })
+    .unwrap();
+    let state = valet_proxy::AppState::new(running, Some(key));
+
+    let path = std::env::temp_dir().join(format!("valet-reload-git-{}.toml", std::process::id()));
+    let new = config(
+        "127.0.0.1:8080",
+        "[git]\nhosts = [\"github.com\"]",
+        "git_read = [\"github.com/*\"]",
+    );
+    std::fs::write(&path, new).unwrap();
+    let err = state.reload_from_file(&path).unwrap_err();
+    std::fs::remove_file(&path).unwrap();
+    assert!(err.contains("restart"), "{err}");
+    assert_eq!(state.live().config.services(), "inference");
+}
