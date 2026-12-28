@@ -25,6 +25,9 @@ the version covers.
   a config, `valet` now says to run it.
 - The `[[client]]` block from `valet token new` shows `git_read` and `git_push` as
   comments.
+- Releases carry built binaries: macOS on Apple silicon, signed and notarised, and Linux
+  on x86-64, static, needing only the system's CA certificates. Each comes with the
+  licence notices of everything compiled into it, and `SHA256SUMS`.
 
 ## [0.2.0] - 2026-12-05
 

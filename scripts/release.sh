@@ -1,14 +1,16 @@
 #!/bin/sh
 # Cut a valet release: checks, then `cargo release` (release.toml) for the version bump,
-# the changelog, the commit and the tag v<X.Y.Z>; with --publish, also everything that
-# leaves this machine. See D40 in docs/architecture.md.
+# the changelog, the binaries (scripts/build-dist.sh, D50), the commit and the tag
+# v<X.Y.Z>; with --publish, also everything that leaves this machine. See D40 in
+# docs/architecture.md.
 #
 #   scripts/release.sh <patch|minor|major|X.Y.Z>            check, bump, commit, tag
 #   scripts/release.sh <patch|minor|major|X.Y.Z> --publish  the same, then publish
 #   scripts/release.sh --publish                            publish the version tagged at HEAD
 #
 # Publishing is: push main and the tag, `cargo publish`, a GitHub release with the version's
-# changelog section. Steps already done are skipped, so after a failure run the last form.
+# changelog section and the files in target/dist/v<X.Y.Z>/. Steps already done, and files
+# already uploaded, are skipped, so after a failure run the last form.
 set -eu
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -93,11 +95,17 @@ if [ -n "$level" ]; then
   cargo test --locked
   # Not `cargo publish --dry-run`: the version here is still the previous, published one.
   cargo package --locked
+  # Docker, the signing identity and the notary profile, before the version changes.
+  scripts/build-dist.sh --check
 
   before=$(git rev-parse HEAD)
-  # Shows the new version and asks before it changes anything.
-  cargo release "$level" --execute
-  [ "$(git rev-parse HEAD)" != "$before" ] || die "cargo release made no commit; nothing released"
+  # Shows the new version and asks before it changes anything. Its pre-release-hook
+  # builds the binaries.
+  if ! cargo release "$level" --execute || [ "$(git rev-parse HEAD)" = "$before" ]; then
+    # The tree was clean: put back what the bump changed before the build failed.
+    git checkout --quiet HEAD -- Cargo.toml Cargo.lock CHANGELOG.md
+    die "cargo release made no commit; nothing released"
+  fi
   check_tagged
   cargo test --locked --test changelog
   echo "release: committed and tagged $tag"
@@ -122,11 +130,7 @@ else
   cargo publish --locked
 fi
 
-if gh release view "$tag" > /dev/null 2>&1; then
-  echo "release: the GitHub release $tag already exists"
-else
-  printf '%s\n' "$notes" | gh release create "$tag" --verify-tag --title "$tag" --notes-file -
-fi
+printf '%s\n' "$notes" | scripts/github-release.sh "$tag"
 
 echo "release: published $tag. To announce it:"
 echo "  herald publish --app $crate --version $version --notes '<what is new>' \\"

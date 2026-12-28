@@ -3,8 +3,9 @@ id: "844d0b12-4620-44a1-9978-140549bc4c8b"
 number: 44
 title: "M5: Built binaries in releases"
 createdAt: "2026-12-27T19:38:11.866602Z"
-updatedAt: "2026-12-27T19:38:11.866602Z"
-assignees: []
+updatedAt: "2026-12-28T13:55:56.791344Z"
+assignees:
+- "Claude Code"
 categories:
 - "m5"
 - "packaging"
@@ -18,7 +19,7 @@ Let people without Rust install valet (D50).
 
 ## Context
 
-Plan: docs/plans/m5.md, section T9 and the design parts plan choice 10, and D40 and D50 in architecture § 5. Depends on: nothing.
+Plan: docs/plans/m5.md, section T9 and the design parts plan choice 10 (changed 2026-12-28: notarised, Karl), and D40 and D50 in architecture § 5. Depends on: nothing.
 `scripts/release.sh` checks, runs `cargo release` and, with `--publish`, pushes, publishes the crate and creates the GitHub release. rig's `/Users/karl/Projects/rig/scripts/release.sh` and `third-party-notices.py` do the same job for rig. There is no CI.
 Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
 
@@ -28,16 +29,18 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
   toolchain, and it reads the system's CA certificates. If it does not work, stop and
   settle an alternative with Karl.
 - `scripts/release.sh`: build `aarch64-apple-darwin` here and `x86_64-unknown-linux-musl`
-  in a pinned Docker image, before the tag; pack each with README, LICENSE and
-  `THIRD-PARTY-NOTICES.txt`; write `SHA256SUMS`; `--publish` uploads them to the GitHub
-  release.
+  in a pinned Docker image, before the tag; sign and notarise the macOS binary; pack each
+  with README, LICENSE and `THIRD-PARTY-NOTICES.txt`; write `SHA256SUMS`; `--publish`
+  uploads them to the GitHub release.
 - The notices: adapt rig's `scripts/third-party-notices.py`.
-- Out of scope: notarising, Homebrew, Windows, Linux on arm64.
+- Out of scope: stapling (a bare binary cannot be), Homebrew, Windows, Linux on arm64.
 
 ## Acceptance Criteria
 
-- [ ] A dry run makes both archives. The Linux binary runs `--version` in an empty Debian
+- [x] A dry run makes both archives. The Linux binary runs `--version` in an empty Debian
       container, and with `ca-certificates` installed relays an `ls-remote` from GitHub.
-- [ ] The macOS binary runs from the unpacked archive.
-- [ ] Publishing twice does not fail on files already uploaded.
-- [ ] Standard gates pass.
+- [x] The macOS binary runs from the unpacked archive.
+- [ ] The macOS binary is signed with the Developer ID and notarisation accepted it; a
+      release stops before its tag when either fails.
+- [x] Publishing twice does not fail on files already uploaded.
+- [x] Standard gates pass.

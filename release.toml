@@ -1,11 +1,14 @@
 # cargo-release (D40), run by scripts/release.sh: bumps Cargo.toml and Cargo.lock, dates the
-# changelog, commits and tags. It neither pushes nor publishes; `scripts/release.sh --publish`
+# changelog, builds the binaries, commits and tags. It neither pushes nor publishes; `scripts/release.sh --publish`
 # does. `cargo release <patch|minor|major|X.Y.Z>` alone is a dry run.
 tag-name = "v{{version}}"
 publish = false
 push = false
 allow-branch = ["main"]
 pre-release-commit-message = "Release {{version}}"
+# After the bump, before the commit and the tag: the release's binaries, in target/dist/
+# (D50). A failed build stops the release; scripts/release.sh then restores the files.
+pre-release-hook = ["scripts/build-dist.sh", "--release", "{{version}}"]
 
 # "Unreleased" becomes the new version, with a fresh empty "Unreleased" above it.
 [[pre-release-replacements]]
