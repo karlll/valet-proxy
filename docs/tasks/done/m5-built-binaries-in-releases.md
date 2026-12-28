@@ -3,7 +3,7 @@ id: "844d0b12-4620-44a1-9978-140549bc4c8b"
 number: 44
 title: "M5: Built binaries in releases"
 createdAt: "2026-12-27T19:38:11.866602Z"
-updatedAt: "2026-12-28T13:55:56.791344Z"
+updatedAt: "2026-12-28T16:31:25.310248Z"
 assignees:
 - "Claude Code"
 categories:
@@ -40,7 +40,14 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 - [x] A dry run makes both archives. The Linux binary runs `--version` in an empty Debian
       container, and with `ca-certificates` installed relays an `ls-remote` from GitHub.
 - [x] The macOS binary runs from the unpacked archive.
-- [ ] The macOS binary is signed with the Developer ID and notarisation accepted it; a
+- [x] The macOS binary is signed with the Developer ID and notarisation accepted it; a
       release stops before its tag when either fails.
 - [x] Publishing twice does not fail on files already uploaded.
 - [x] Standard gates pass.
+## Implementation notes
+
+- `scripts/build-dist.sh` (hook in `release.toml`; `--no-notarize` dry run; `--check`),
+  `scripts/github-release.sh`, `scripts/third-party-notices.py`, `scripts/notices/`.
+  Profile `VALET_NOTARY_PROFILE`, default `notary`. Details in docs/plans/m5.md T9.
+- Notarised 2026-12-28: accepted; `spctl --assess --type install` says Notarized Developer ID.
+- Found: no CA certificates → panic at startup, #46.

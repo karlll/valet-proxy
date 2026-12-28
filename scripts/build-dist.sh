@@ -11,9 +11,9 @@
 # Settings, from the environment:
 #   VALET_SIGN_IDENTITY   the codesign identity (default "Developer ID Application",
 #                         which matches the one Developer ID certificate in the keychain)
-#   VALET_NOTARY_PROFILE  the notarytool keychain profile (default "valet"); make it once
-#                         with: xcrun notarytool store-credentials valet --apple-id <id>
-#                         --team-id <team>
+#   VALET_NOTARY_PROFILE  the notarytool keychain profile (default "notary"); make it once
+#                         with: xcrun notarytool store-credentials notary --apple-id <id>
+#                         --team-id <team>, and an app-specific password
 set -eu
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -24,7 +24,7 @@ linux=x86_64-unknown-linux-musl
 # go into THIRD-PARTY-NOTICES.txt: after a toolchain update, pin the matching image.
 image=rust@sha256:0cce0a5e0e8ba67b455257a3a02a1d99005f382748789d6464460028810f1627
 identity=${VALET_SIGN_IDENTITY:-Developer ID Application}
-profile=${VALET_NOTARY_PROFILE:-valet}
+profile=${VALET_NOTARY_PROFILE:-notary}
 
 die() {
   echo "build-dist: $*" >&2
