@@ -1,6 +1,6 @@
 # valet-proxy: milestone outline
 
-*Last updated: 2026-12-27.*
+*Last updated: 2026-12-28.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still
 needs. Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -246,8 +246,5 @@ formats, and the key-leak test for these tokens.
   up such a login (taken over from M5, 2026-12-28).
 - The token appears in no response, error or log line.
 
-**Decisions needed:**
-
-- Which credential applies when several patterns match.
-- Whether a held token may be used for a client's broad `git_read` pattern, which would
-  open every private repository the token can read, or only where the config says so.
+**Decisions:** settled on 2026-12-28: D53–D60, which make D51 concrete. Detailed plan:
+[`plans/m6.md`](plans/m6.md).
