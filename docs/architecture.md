@@ -249,8 +249,12 @@ fail on the key or the config; from M5 every git path and refusal, where it also
 that no request to a git host carries the key or the valet token, and no log line the
 token or the git login) and every `trace`-level log line for it, written in both log
 formats. The config can hold a key by mistake, and error messages quote config
-text: those messages pass through `key::redact_keys`, and a `key_env` or `key_file`
-that is itself a key is refused without being repeated (D39).
+text: those messages pass through `key::redact_keys`, and a `key_env`, `key_file` or
+`token_file` that is itself a key is refused without being repeated (D39). A key-like
+token starts with `sk-` or a git host's token prefix (D57, `key::KEY_PREFIXES`) and is at
+least 24 characters of letters, digits, `-` and `_`. A failed reload's error also has
+each running git token's exact value replaced (`Credentials::redact`), and the git
+relay's log of the HTTP client's errors goes through `redact_keys`.
 
 ## 5. Decisions
 

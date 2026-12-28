@@ -357,3 +357,30 @@ fn a_reload_rereads_token_files_all_or_nothing() {
     assert_eq!(state.live().credentials().len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A reload error that quotes config text does not show a running token, even one with
+/// no host's prefix (D57).
+#[test]
+fn a_reload_error_does_not_show_a_running_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("valet-reload-redact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let token_path = dir.join("github.token");
+    let token = "plainTokenWithoutAnyPrefix0123";
+    std::fs::write(&token_path, token).unwrap();
+    std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let config_path = dir.join("valet.toml");
+    std::fs::write(&config_path, credential_config(&token_path)).unwrap();
+    let running = valet_proxy::config::load(&config_path).unwrap();
+    let credentials = test_credentials(&running);
+    let state = valet_proxy::AppState::new(running, None, credentials).unwrap();
+
+    // The token pasted into the config, where it does not parse.
+    let broken = credential_config(&token_path)
+        .replace("[[client]]", &format!("token = {token}\n\n[[client]]"));
+    std::fs::write(&config_path, broken).unwrap();
+    let err = state.reload_from_file(&config_path).unwrap_err();
+    assert!(err.contains(valet_proxy::key::REDACTED), "{err}");
+    assert!(!err.contains(token), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

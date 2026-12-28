@@ -14,6 +14,10 @@ the version covers.
   file at start and on SIGHUP, and refuses to start, or keeps the running config, if it
   cannot. The `valet listening` and `config reloaded` log lines have a `credentials`
   count. valet does not yet send these tokens to the host.
+- Error and log messages that quote config text or an HTTP client error now hide git
+  hosts' tokens too (GitHub `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`,
+  GitLab `glpat-`, Bitbucket `ATBB`), as they hide OpenRouter keys; a failed reload's
+  message also hides the running git tokens by value.
 
 ## [0.3.0] - 2026-12-28
 

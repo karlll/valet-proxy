@@ -59,9 +59,24 @@ pub enum KeyError {
 /// What replaces a key-like token in a message.
 pub const REDACTED: &str = "<looks like a key; not shown>";
 
-/// A key-like token: it starts with `sk-` (OpenRouter's `sk-or-v1-…`, and other
-/// providers' keys) and is at least this long. Shorter ones, such as a file named
-/// `sk-or.key`, are left alone.
+/// A key-like token starts with one of these and is at least [`KEY_MIN_LEN`] long:
+/// `sk-` for OpenRouter's `sk-or-v1-…` and other providers' keys (D39), and the git
+/// hosts' token prefixes (D57): GitHub's classic, OAuth, user, server, refresh and
+/// fine-grained tokens, GitLab's personal tokens, Bitbucket's app passwords. Bare hex
+/// is not among them: commit ids look the same.
+const KEY_PREFIXES: [&str; 9] = [
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "ATBB",
+];
+
+/// Shorter tokens, such as a file named `sk-or.key` or `ghp_token`, are left alone.
 const KEY_MIN_LEN: usize = 24;
 
 fn is_token_char(c: char) -> bool {
@@ -71,7 +86,9 @@ fn is_token_char(c: char) -> bool {
 /// Whether `value` as a whole is a key-like token (after trimming spaces).
 pub fn looks_like_key(value: &str) -> bool {
     let v = value.trim();
-    v.starts_with("sk-") && v.len() >= KEY_MIN_LEN && v.chars().all(is_token_char)
+    KEY_PREFIXES.iter().any(|p| v.starts_with(p))
+        && v.len() >= KEY_MIN_LEN
+        && v.chars().all(is_token_char)
 }
 
 /// `text` with every key-like token (a run of letters, digits, `-` and `_` that
@@ -462,6 +479,46 @@ mod tests {
         );
         assert_eq!(redact_keys(""), "");
         assert_eq!(redact_keys("é sk-€"), "é sk-€");
+    }
+
+    /// The git hosts' tokens (D57), each redacted inside a sentence.
+    #[test]
+    fn git_host_tokens_are_redacted() {
+        // Built at run time: a literal token in the source trips secret scanners.
+        let body = "0123456789abcdefABCDEF0123456789abcd";
+        let tokens = [
+            "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
+            "github_pat_",
+            "glpat-",
+            "ATBB",
+        ]
+        .map(|prefix| format!("{prefix}{body}"));
+        for token in &tokens {
+            assert!(looks_like_key(token), "{token}");
+            assert_eq!(
+                redact_keys(&format!("the token {token}, in a sentence")),
+                format!("the token {REDACTED}, in a sentence"),
+            );
+        }
+    }
+
+    /// Commit ids and short names that only begin like a token are left alone.
+    #[test]
+    fn commit_ids_and_short_names_are_not_redacted() {
+        for text in [
+            "0123456789abcdef0123456789abcdef01234567",
+            "ghp_x",
+            "glpat-file",
+            "ghp_token",
+            "/home/me/.config/valet/github.token",
+            "xghp_0123456789abcdefABCDEF0123456789abcd",
+        ] {
+            assert_eq!(redact_keys(text), text);
+        }
     }
 
     #[test]

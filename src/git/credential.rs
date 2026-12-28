@@ -6,14 +6,16 @@
 
 use std::path::PathBuf;
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::config::Git;
-use crate::key::{FileProblem, RawProblem, read_private_file, secret_from_raw, shown};
+use crate::key::{
+    FileProblem, REDACTED, RawProblem, read_private_file, redact_keys, secret_from_raw, shown,
+};
 
 /// One host's token. It has no `Debug` or `Display`, and its memory is zeroed on drop
 /// (`secrecy`).
-pub struct GitToken(#[allow(dead_code)] SecretString);
+pub struct GitToken(SecretString);
 
 /// One loaded `[[git.credential]]`.
 struct Held {
@@ -123,6 +125,20 @@ impl Credentials {
         self.list.is_empty()
     }
 
+    /// `text` with each loaded token's exact value, then every key-like token, replaced
+    /// by [`REDACTED`] (D57). For text valet does not write itself, such as a config
+    /// error on reload, which could quote a token pasted where it does not belong.
+    pub fn redact(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        for held in &self.list {
+            let token = held.token.0.expose_secret();
+            if out.contains(token) {
+                out = out.replace(token, REDACTED);
+            }
+        }
+        redact_keys(&out)
+    }
+
     /// The credentials' names, in file order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.list.iter().map(|h| h.name.as_str())
@@ -138,7 +154,6 @@ static_assertions::assert_not_impl_any!(Credentials: std::fmt::Debug, std::fmt::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secrecy::ExposeSecret;
     use std::os::unix::fs::PermissionsExt;
 
     const TOKEN: &str = "ghp_TESTTOKEN0123456789abcdefABCDEF0123";
@@ -191,6 +206,19 @@ mod tests {
         assert_eq!(creds.names().collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(creds.list[0].token.0.expose_secret(), TOKEN);
         assert_eq!(creds.list[1].token.0.expose_secret(), "other-token");
+    }
+
+    /// A token with no host's prefix is redacted by its value; one with a prefix by
+    /// `redact_keys`, whether or not it is loaded.
+    #[test]
+    fn redact_replaces_loaded_tokens_and_key_like_ones() {
+        let path = token_file("redact", "plain-token-without-prefix\n", 0o600);
+        let creds = Credentials::load(Some(&git(&[("gh", &path)]))).unwrap();
+        assert_eq!(
+            creds.redact("token = \"plain-token-without-prefix\" and ghp_0123456789abcdefABCDEF0123456789abcd"),
+            format!("token = \"{REDACTED}\" and {REDACTED}"),
+        );
+        assert_eq!(creds.redact("nothing here"), "nothing here");
     }
 
     #[test]

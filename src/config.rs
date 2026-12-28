@@ -1519,6 +1519,19 @@ token_file = "/etc/valet/github.token"
         }
     }
 
+    /// A parse error quotes the line; a git host's token on it is not shown (D57).
+    #[test]
+    fn a_parse_error_does_not_show_a_git_token() {
+        let token = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789";
+        let text = with_credentials(&CREDENTIAL.replace(
+            "token_file = \"/etc/valet/github.token\"",
+            &format!("token_file = {token}"),
+        ));
+        let err = parse(&text).unwrap_err();
+        assert!(err.contains(crate::key::REDACTED), "{err}");
+        assert!(!err.contains(token), "{err}");
+    }
+
     #[test]
     fn a_credential_name_is_used_once() {
         let err = validated(&with_credentials(&format!("{CREDENTIAL}{CREDENTIAL}"))).unwrap_err();
@@ -1541,7 +1554,7 @@ token_file = "/etc/valet/github.token"
 
     #[test]
     fn a_token_as_token_file_is_refused_without_showing_it() {
-        let token = "sk-or-v1-0123456789abcdef0123456789abcdef";
+        let token = "ghp_0123456789abcdefABCDEF0123456789abcd";
         let text = with_credentials(&CREDENTIAL.replace("/etc/valet/github.token", token));
         let err = validated(&text).unwrap_err();
         assert_eq!(err.key, "git.credential[0].token_file");

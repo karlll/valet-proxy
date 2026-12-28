@@ -3,7 +3,7 @@ id: "416c70ac-9501-46ec-a10d-edf84e4a77ce"
 number: 51
 title: "M6: Send held tokens to git hosts"
 createdAt: "2026-12-28T19:58:23.365824Z"
-updatedAt: "2026-12-28T19:58:32.466452Z"
+updatedAt: "2026-12-28T20:13:15.620076Z"
 assignees: []
 categories:
 - "m6"
@@ -27,6 +27,9 @@ Plan section T3 in `docs/plans/m6.md` (Design: Credentials, The request; plan ch
 - `src/git/mod.rs`: choose after step 8 and pass `Login` to `forward`.
 - `src/git/relay.rs`: `AUTHORIZATION` out of `TO_HOST`; set from `Login`; the 401 rule.
 - `src/git/error.rs`: the two 502 messages of Design, "The request".
+- `src/git/relay.rs`: the log of the HTTP client's error text ("git host request
+  failed") also has the `Held` login's token replaced by its exact value (moved here
+  from #50, 2026-12-28).
 - The access log's `credential` field.
 - Out of scope: `valet init`.
 
@@ -42,4 +45,5 @@ Plan section T3 in `docs/plans/m6.md` (Design: Credentials, The request; plan ch
       `WWW-Authenticate`; for an unnamed client the 401 passes as in M5.
 - [ ] A client whose `git_read` is `github.com/*` cannot read a repository outside the
       credential's `repos` with the held token.
+- [ ] Unit test: the relay's error text with the held token in it is logged redacted.
 - [ ] Standard gates pass.

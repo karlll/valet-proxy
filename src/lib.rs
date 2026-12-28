@@ -238,6 +238,8 @@ impl AppState {
         let (config, key, credentials) = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
+                // The error may quote config text; the running tokens are known (D57).
+                let error = self.live().credentials().redact(&error);
                 tracing::error!(%error, "reload failed; keeping the running config");
                 return Err(error);
             }

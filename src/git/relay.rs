@@ -142,7 +142,9 @@ pub async fn forward(
                 tracing::warn!(host = r.host, "git host has no public address");
                 return GitError::no_public_address(&np.host).into_response();
             }
-            tracing::warn!(host = r.host, error = %e, "git host request failed");
+            // The HTTP client's text, not valet's: redacted like config text (D57).
+            let error = crate::key::redact_keys(&e.to_string());
+            tracing::warn!(host = r.host, %error, "git host request failed");
             return GitError::unreachable(r.host).into_response();
         }
         Err(stall) => {
