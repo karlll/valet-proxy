@@ -178,9 +178,9 @@ valet                       # or: valet --config <path>
 
 To keep it running in the background, see [Run as a service](#run-as-a-service).
 
-valet logs one line per request to stderr: method, path, origin, client, model, status,
-latency. The model is the one the request asked for (refused ones too), or `-` when there
-is none. It never logs tokens, the key, or request and response bodies. `RUST_LOG=debug`
+valet logs one line per request to stderr: method, path, origin, client, model, git,
+status, latency. The model is the one the request asked for (refused ones too), or `-` when
+there is none; `git` is `read` or `push` for a git request and `-` otherwise. It never logs tokens, the key, or request and response bodies. `RUST_LOG=debug`
 shows more. For a log collector, write JSON lines instead, one object per line with the
 same fields at the top level:
 

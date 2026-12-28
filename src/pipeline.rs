@@ -12,10 +12,9 @@ use axum::http::{HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use subtle::ConstantTimeEq;
-
 use crate::cors;
 use crate::error::ApiError;
+use crate::git::{self, GitAccess, GitError};
 use crate::upstream::{RequestedModel, X_RATELIMIT_REMAINING, set_rate_headers};
 use crate::{AppState, Live};
 
@@ -26,6 +25,9 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
     // request's extensions, and a reload meanwhile does not change what this one sees.
     let live = state.live();
     let config = &live.config;
+
+    // Git paths answer with text and git's own CORS lists (D47, D48, plan choice 6).
+    let is_git = git::is_git_path(req.uri().path());
 
     // 1. Host (F11): defends loopback against DNS rebinding. HTTP/2 carries it in the
     //    URI's authority instead of a header.
@@ -44,8 +46,12 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
             path = req.uri().path(),
             "refused: Host not accepted",
         );
+        if is_git {
+            return GitError::misdirected_host(&hosts[0]).into_response();
+        }
         return ApiError::misdirected_host(&hosts[0]).into_response();
     }
+    let host = host.expect("checked above");
 
     // 2. Origin: absent means a non-browser client; present must be listed exactly.
     let origin: Option<HeaderValue> = match req.headers().get(ORIGIN) {
@@ -61,6 +67,9 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
                     path = req.uri().path(),
                     "refused: Origin not allowed",
                 );
+                if is_git {
+                    return GitError::origin_not_allowed().into_response();
+                }
                 return ApiError::origin_not_allowed().into_response();
             }
             Some(value.clone())
@@ -69,7 +78,18 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
 
     // 3. Preflight: answered here, without a token (D6: any refusal is a bare 403).
     if req.method() == Method::OPTIONS {
-        return cors::preflight(req.headers(), req.uri().path(), origin.as_ref(), config);
+        let (headers, uri) = (req.headers(), req.uri());
+        if is_git {
+            return cors::git_preflight(headers, uri.path(), uri.query(), origin.as_ref(), config);
+        }
+        return cors::preflight(headers, uri.path(), origin.as_ref(), config);
+    }
+
+    // 4.–8. for git, in one function (plan choice 1); never the router or `auth`.
+    if is_git {
+        let mut resp = git::handle(&state, live.clone(), req, &host).await;
+        git::decorate(&mut resp, origin.as_ref());
+        return resp;
     }
 
     // 4. onwards: routing, then the handler.
@@ -81,7 +101,9 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
     resp
 }
 
-/// One log line per request: method, path, origin, client, model, status, latency.
+/// One log line per request: method, path, origin, client, model, git, status, latency.
+/// `git` is `read` or `push` for a request that parsed as git's, `-` otherwise (plan
+/// choice 7); the query, which names the service, is not logged.
 /// Header values other than `Origin` and bodies are never logged (S3, S9, D15); the
 /// model is the body's `model` string, clipped, set by `forward` as [`RequestedModel`].
 pub async fn access_log(req: Request, next: Next) -> Response {
@@ -99,12 +121,14 @@ pub async fn access_log(req: Request, next: Next) -> Response {
         .extensions()
         .get::<RequestedModel>()
         .map(|m| m.0.as_str());
+    let git = resp.extensions().get::<GitAccess>().map(|g| g.0);
     tracing::info!(
         %method,
         path,
         origin = origin.as_deref().unwrap_or("-"),
         client = client.unwrap_or("-"),
         model = model.unwrap_or("-"),
+        git = git.unwrap_or("-"),
         status = resp.status().as_u16(),
         latency_ms = start.elapsed().as_secs_f64() * 1000.0,
         "request",
@@ -178,9 +202,7 @@ fn add_rate_headers(state: &AppState, client: &str, resp: &mut Response) {
     }
 }
 
-/// The matching client, or `None`. The token is hashed first, so comparison
-/// time does not depend on how much of a guessed token is right; the hash is compared
-/// against every client in constant time, without stopping at a match.
+/// The client whose token is in `Authorization: Bearer <token>`, or `None`.
 fn authenticate<'c>(
     header: Option<&HeaderValue>,
     config: &'c crate::config::Config,
@@ -190,16 +212,5 @@ fn authenticate<'c>(
     if !scheme.eq_ignore_ascii_case("bearer") {
         return None;
     }
-    let token = token.trim();
-    if token.is_empty() {
-        return None;
-    }
-    let hex = crate::token::sha256_hex(token);
-    let mut found = None;
-    for client in &config.client {
-        if bool::from(hex.as_bytes().ct_eq(client.token_sha256.as_bytes())) {
-            found = Some(client);
-        }
-    }
-    found
+    crate::token::find_client(token.trim(), config)
 }

@@ -29,6 +29,7 @@ use axum::routing::{get, post};
 
 use crate::config::Config;
 use crate::error::ApiError;
+use crate::git::Rights;
 use crate::key::UpstreamKey;
 use crate::policy::Policy;
 use crate::ratelimit::Limiter;
@@ -58,6 +59,8 @@ pub struct Live {
     pub key: Option<UpstreamKey>,
     /// Each client's [`Policy`], by name.
     policies: HashMap<String, Policy>,
+    /// Each client's git [`Rights`], by name.
+    rights: HashMap<String, Rights>,
 }
 
 impl Live {
@@ -71,6 +74,11 @@ impl Live {
                 .iter()
                 .map(|c| (c.name.clone(), Policy::from_client(c)))
                 .collect(),
+            rights: config
+                .client
+                .iter()
+                .map(|c| (c.name.clone(), Rights::from_client(c)))
+                .collect(),
             config,
             key,
         }
@@ -79,6 +87,11 @@ impl Live {
     /// The policy of the client named `name`, if there is one.
     pub fn policy(&self, name: &str) -> Option<&Policy> {
         self.policies.get(name)
+    }
+
+    /// The git rights of the client named `name`, if there is one.
+    pub fn rights(&self, name: &str) -> Option<&Rights> {
+        self.rights.get(name)
     }
 }
 

@@ -2,6 +2,9 @@
 //! bytes. The config stores only the SHA-256 of the whole token string.
 
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::config::{Client, Config};
 
 /// Prefix of every token valet generates; it makes a leaked token recognisable.
 pub const PREFIX: &str = "valet_";
@@ -23,6 +26,25 @@ pub fn sha256_hex(token: &str) -> String {
     let mut hex = String::with_capacity(64);
     push_hex(&mut hex, &digest);
     hex
+}
+
+/// The client whose `token_sha256` is the hash of `token`, or `None`. The token is
+/// hashed first, so comparison time does not depend on how much of a guessed token is
+/// right; the hash is compared against every client in constant time, without stopping
+/// at a match. `/v1` (`Authorization: Bearer`) and `/git/` (`X-Valet-Token`, D46) both
+/// use it.
+pub fn find_client<'c>(token: &str, config: &'c Config) -> Option<&'c Client> {
+    if token.is_empty() {
+        return None;
+    }
+    let hex = sha256_hex(token);
+    let mut found = None;
+    for client in &config.client {
+        if bool::from(hex.as_bytes().ct_eq(client.token_sha256.as_bytes())) {
+            found = Some(client);
+        }
+    }
+    found
 }
 
 fn push_hex(out: &mut String, bytes: &[u8]) {

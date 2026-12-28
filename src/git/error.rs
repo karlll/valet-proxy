@@ -1,0 +1,139 @@
+//! valet's own answers on git paths (D48): `text/plain`, one line `valet: <reason>`,
+//! which git prints as `remote: valet: …`. A missing or wrong valet token is 403, never
+//! 401: a 401 makes git ask for the host's login, which is the host's to ask for.
+//!
+//! Reasons name configured values and the request's host and repository only; never a
+//! token or another header (S4).
+
+use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitError {
+    pub status: StatusCode,
+    pub reason: String,
+    /// Seconds for `retry-after`, on a 429.
+    pub retry_after: Option<u64>,
+}
+
+impl GitError {
+    fn new(status: StatusCode, reason: impl Into<String>) -> GitError {
+        GitError {
+            status,
+            reason: reason.into(),
+            retry_after: None,
+        }
+    }
+
+    /// 421: `Host` is not one of the listener's `hosts` (F11), as on `/v1`.
+    pub fn misdirected_host(expected: &str) -> GitError {
+        Self::new(
+            StatusCode::MISDIRECTED_REQUEST,
+            format!("misdirected request: use {expected}"),
+        )
+    }
+
+    /// 403: the request's `Origin` is not in `[cors].origins`, as on `/v1`.
+    pub fn origin_not_allowed() -> GitError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "this origin is not allowed to use the proxy",
+        )
+    }
+
+    /// 404: not one of git's smart HTTP requests, or no `[git]` (step 4).
+    pub fn not_found() -> GitError {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "not a git request, or [git] is not configured",
+        )
+    }
+
+    /// 403: no `X-Valet-Token`, or one that matches no client (step 5, D46). `valet` is
+    /// the URL git uses for valet, `http://<Host>/`, as `http.<url>.extraHeader` wants it.
+    pub fn bad_token(valet: &str) -> GitError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            format!("wrong or missing token; set http.{valet}.extraHeader to \"X-Valet-Token: …\""),
+        )
+    }
+
+    /// 403: the token is valid, but not with this `Origin`, or without one (step 6, F15).
+    pub fn client_origin_not_allowed() -> GitError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "this token is not allowed from this origin",
+        )
+    }
+
+    /// 403: the host is not in `[git].hosts` (step 7).
+    pub fn host_not_listed(host: &str) -> GitError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            format!("{host} is not in [git].hosts"),
+        )
+    }
+
+    /// 403: the client's rights do not cover the repository (step 7, D44).
+    pub fn may_not(client: &str, push: bool, host: &str, repo: &str) -> GitError {
+        let what = if push { "push to" } else { "read" };
+        Self::new(
+            StatusCode::FORBIDDEN,
+            format!("{client} may not {what} {host}/{repo}"),
+        )
+    }
+
+    /// 429: the client's git bucket is empty (step 8, D49).
+    pub fn rate_limited(retry_after_s: u64) -> GitError {
+        GitError {
+            retry_after: Some(retry_after_s),
+            ..Self::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("too many git requests; try again in {retry_after_s} s"),
+            )
+        }
+    }
+
+    /// 502: the request passed every check, but forwarding is not built yet (#40).
+    pub fn not_forwarded(host: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!("cannot reach {host}: forwarding git requests is not built yet"),
+        )
+    }
+}
+
+impl IntoResponse for GitError {
+    fn into_response(self) -> Response {
+        let body = format!("valet: {}\n", self.reason);
+        let mut resp = (
+            self.status,
+            [(CONTENT_TYPE, "text/plain; charset=utf-8")],
+            body,
+        )
+            .into_response();
+        if let Some(s) = self.retry_after {
+            resp.headers_mut().insert(RETRY_AFTER, HeaderValue::from(s));
+        }
+        resp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_line_of_text_plain() {
+        let resp = GitError::rate_limited(7).into_response();
+        assert_eq!(resp.status(), 429);
+        assert_eq!(resp.headers()[CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(resp.headers()[RETRY_AFTER], "7");
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            &body[..],
+            b"valet: too many git requests; try again in 7 s\n"
+        );
+    }
+}

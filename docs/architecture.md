@@ -62,10 +62,12 @@ The service units in `packaging/` (D37) run `valet --config <path>` and reload w
 SIGHUP: a launchd user agent `local.valet` and a systemd user unit.
 
 `pipeline::access_log`, the outermost layer, writes one line per request at `info`:
-method, path, origin, client, model, status, latency (S9). The client comes from a
-`ClientName` response extension (`auth`), the model from `RequestedModel` (`forward`,
-the body's `model` string clipped to 120 characters, set as soon as the body parses, so
-refusals carry it too; `-` otherwise). `[log] format` picks text or one flat JSON
+method, path, origin, client, model, git, status, latency (S9). The client comes from a
+`ClientName` response extension (`auth`, or `git::handle`), the model from
+`RequestedModel` (`forward`, the body's `model` string clipped to 120 characters, set as
+soon as the body parses, so refusals carry it too; `-` otherwise), and `git` from
+`GitAccess` (`git::handle`: `read` or `push` once the request parsed as git's, `-`
+otherwise; the query is not logged). `[log] format` picks text or one flat JSON
 object per line with the same fields (D31). No header value but `Origin`, and no body
 text, is ever logged (S3, D15).
 
@@ -111,6 +113,17 @@ are shared with inference, and the order stays the same:
 | 7 | The host is in `[git].hosts`, and the client's `git_read` or `git_push` covers the repository (D44). The body is not read | 403 |
 | 8 | The client's git bucket (D49) | 429 + `retry-after` |
 | 9 | Connect to a public address (D45) and stream both ways (D47) | 403 for an address that is not public; 502; 504 |
+
+In the code: steps 1–3 stay in `pipeline::front`, which sends every `/git/` path to
+`git::handle` (`src/git/mod.rs`) and never to the router or `auth`. `git::handle` runs
+steps 4–8 in order: `git::request::parse` (step 4), `token::find_client` on
+`X-Valet-Token`, the constant-time lookup `auth` also uses (5), the origin rule (6),
+`[git].hosts` and the client's `git::Rights`, held in `Live` beside its `Policy` (7), and
+`AppState::git_limiter` (8). Its answers are `git::GitError`, one `valet:` line of
+`text/plain`; on `/git/` the `Host` and `Origin` refusals are too. A git preflight is
+`cors::git_preflight`: the same `parse` with `Access-Control-Request-Method`, and the
+fixed `cors::GIT_ALLOW_HEADERS`. Responses to an allowed origin get
+`cors::decorate_git`, which exposes `www-authenticate` and `retry-after`.
 
 A `git-receive-pack` request needs the push right, already at `info/refs`. A redirect
 within the host is rewritten to a `/git/…` URL for the client to follow; one to another
@@ -251,7 +264,7 @@ that is itself a key is refused without being repeated (D39).
 | D28 | Allowing paid extras (D1) | One list per client, `extras`, empty by default. `web_search` allows web search in all four forms (the `:online` suffix, the `web` plugin, `web_search_options`, a web-search tool); `nitro` the priority-priced `:nitro` suffix; `plugin:<id>` one plugin; `tool:<type>` one non-function tool type. Always allowed: the suffixes `:free`, `:floor` and `:exacto`, `function` tools, and a plugin entry with `"enabled": false`. Any other suffix, plugin or tool type is refused with 403 (fail closed). Found in OpenRouter's docs, 2026-12-04. (2026-12-04, Karl) | Separate flags (`allow_plugins`, `allow_online`, …) |
 | D29 | Paid built-in tools (chat and Responses) | Every `tools[].type` other than `function` counts as a paid built-in and needs `tool:<type>` in `extras` (web-search types need `web_search`). This covers OpenAI-native types (`web_search_preview`, `code_interpreter`, …) and OpenRouter's `openrouter:*` server tools, including ones added later. (2026-12-04, Karl) | A list of known paid types (misses new ones) |
 | D30 | Rate limit (F14, D9) | In-memory token bucket per client: capacity `requests_per_minute` (default 60), refilled continuously. A request takes a token only after passing every other check (step 8). `x-ratelimit-remaining` = whole tokens left; `x-ratelimit-reset` = seconds until the bucket is full; `retry-after` on a 429 = seconds until the next token. (2026-12-04, Karl) | Fixed one-minute windows (bursts of twice the limit at the boundary) |
-| D31 | Log format | `[log] format = "text" \| "json"`, default `text`; the same fields in both (method, path, origin, client, model, status, latency). The model comes from the parsed request body; no token counts, since that would mean parsing the response (D2). (2026-12-04, Karl) | JSON only; switching on whether stderr is a terminal |
+| D31 | Log format | `[log] format = "text" \| "json"`, default `text`; the same fields in both (method, path, origin, client, model, status, latency; `git` added by M5 plan choice 7, 2026-12-28). The model comes from the parsed request body; no token counts, since that would mean parsing the response (D2). (2026-12-04, Karl) | JSON only; switching on whether stderr is a terminal |
 | D32 | Filtering `/v1/models` (exception to untouched responses) | For `/v1/models` only, a 200 response is read whole (up to 16 MiB, with D24's limits), its `data` reduced to the models the client may call (D27, D28), and sent as JSON. Other statuses pass through untouched. Chat and Responses stay untouched and streamed. (2026-12-04, Karl) | Passing the full list through (agents would choose models they then get 403 for) |
 | D33 | What "unknown cost-bearing fields" in D1 means | valet fails closed at the known places where cost is added: model suffixes, `plugins`, `tools[].type`, `web_search_options`, `models`. Unknown top-level fields pass through. The credit limit on the key (D3) catches the rest. The README says that plugins enabled in OpenRouter's account settings bypass valet and should stay off. (2026-12-04, Karl) | An allowlist of top-level fields per endpoint (breaks with every SDK update) |
 | D34 | Client defaults | `models` is required: a config without it fails to load, with a hint to write `models = ["*"]`. `origins` defaults to `[]` (local programs only). A request with no `model` is refused with 403, since OpenRouter would use the account's default model. (2026-12-04, Karl) | `models` defaulting to everything; `origins` defaulting to `[cors].origins` |

@@ -11,6 +11,8 @@ the version covers.
 
 - `docs/openapi.json`: an OpenAPI 3.1 description of valet's three endpoints, its
   error codes and rate-limit headers, for generating clients and API references.
+- The access log has a `git` field: `read` or `push` for a git request, `-` for every
+  other request, in text and JSON.
 
 ## [0.2.0] - 2026-12-05
 
