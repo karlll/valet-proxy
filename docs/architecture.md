@@ -104,7 +104,7 @@ prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unc
 
 ## 2b. The git relay
 
-*Built in M5 (D41–D50, D52).* Tokens held by valet (D51) are *(planned, M6)*.
+*Built in M5 (D41–D50, D52).* Tokens held by valet (D51, D53–D60) are being built in M6.
 
 git reaches a host through `/git/<host>/<repository path>` (D43). Steps 1–3 and 6 of § 2
 are shared with inference, and the order stays the same:
@@ -118,7 +118,7 @@ are shared with inference, and the order stays the same:
 | 6 | The client's origin rule (F15) | 403 |
 | 7 | The host is in `[git].hosts`, and the client's `git_read` or `git_push` covers the repository (D44). The body is not read | 403 |
 | 8 | The client's git bucket (D49) | 429 + `retry-after` |
-| 9 | Connect to a public address (D45) and stream both ways (D47) | 403 for an address that is not public; 502; 504 |
+| 9 | Choose the login (D53–D55), connect to a public address (D45) and stream both ways (D47) | 403 for an address that is not public; 502, also for the host's 401 to a client named in a credential (D56); 504 |
 
 In the code: steps 1–3 stay in `pipeline::front`, which sends every `/git/` path to
 `git::handle` (`src/git/mod.rs`) and never to the router or `auth`. `git::handle` runs
@@ -131,10 +131,23 @@ steps 4–8 in order: `git::request::parse` (step 4), `token::find_client` on
 fixed `cors::GIT_ALLOW_HEADERS`. Responses to an allowed origin get
 `cors::decorate_git`, which exposes `www-authenticate` and `retry-after`.
 
+Before step 9, `git::handle` asks `Live`'s `git::credential::Credentials::choose` for
+the request's `Login`, which refuses nothing: `PassThrough` for a client named in no
+`[[git.credential]]`; otherwise `Held`, with the first credential in file order that
+names the client and covers the repository (D53, D54), or `None` (D55). `Held` carries
+the credential's name and its `Authorization: Basic` value, built for this request and
+marked sensitive (D58).
+
 Step 9 is `git::relay::forward` (`src/git/relay.rs`). It is given the relay's own HTTP
-client (`git::connect::client`, held in `AppState`), the timeouts and the request's
-method, headers and body, never `Live`. Only `relay::TO_HOST` goes to the host, with
-valet's `User-Agent`, and only `relay::FROM_HOST` comes back. The request body is passed
+client (`git::connect::client`, held in `AppState`), the timeouts, the request's
+method, headers and body, and the `Login`, never `Live`. Only `relay::TO_HOST` goes to
+the host, with valet's `User-Agent`, and only `relay::FROM_HOST` comes back.
+`Authorization` is not in `TO_HOST`: `forward` sets it from the `Login` alone, the
+client's own for `PassThrough`, the held one for `Held`, none for `None`. For `Held`
+and `None`, a 401 from the host is a 502 without `WWW-Authenticate` (D56):
+`GitError::login_refused` names the host and the credential, `GitError::no_login` the
+host and the repository. The access log's `credential` field names the credential
+whose login was sent, or `-`. The request body is passed
 on as it arrives, with its length when it has one. A watchdog beside the send cuts the
 request when no piece of the body has gone on for `stream_idle`, whichever side stalls,
 and once the body is sent, when no response headers come within `headers`. Both are
@@ -151,7 +164,9 @@ other redirect is 502. The message names the host, and the target host when that
 another, but never the target's path or query.
 
 The relay is its own module with its own `reqwest::Client`. It is not given
-`Live::key`, so the OpenRouter key cannot reach a host that a client picked (S15).
+`Live::key`, so the OpenRouter key cannot reach a host that a client picked (S15); of
+the git tokens it gets only the chosen login, and redacts that from the HTTP client's
+error text before logging it (`Login::redact`, D57).
 
 ```mermaid
 flowchart LR

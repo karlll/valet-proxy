@@ -33,6 +33,11 @@ use crate::{AppState, Live};
 /// The header git sends valet's token in (D46), set with `http.<url>.extraHeader`.
 pub const X_VALET_TOKEN: HeaderName = HeaderName::from_static("x-valet-token");
 
+/// The credential whose login a git request was sent with, for the access log's
+/// `credential` field. Absent: `-`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCredential(pub String);
+
 /// What a git request asked for, for the access log's `git` field (plan choice 7):
 /// `read` or `push`. Set on the response once the request parsed as git's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,8 +140,11 @@ pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str)
         return with_client(GitError::rate_limited(retry_after_s).into_response());
     }
 
+    // The login to send (D53–D55): not a check, it refuses nothing (plan choice 1).
+    let login = live.credentials().choose(&client.name, &r);
+
     // 9. To the host and back, streamed (D45, D47). Not given `live`: the relay never
-    //    has the OpenRouter key in reach (S15).
+    //    has the OpenRouter key in reach (S15), and of the git tokens only `login`.
     let (http, scheme) = state.git_http();
     let resp = relay::forward(
         http,
@@ -147,9 +155,14 @@ pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str)
         &parts.headers,
         body,
         host,
+        &login,
     )
     .await;
-    with_client(resp)
+    let mut resp = with_client(resp);
+    if let Some(name) = login.credential() {
+        resp.extensions_mut().insert(GitCredential(name.to_owned()));
+    }
+    resp
 }
 
 /// Whether `path` is under `/git/`, and so answered by the git relay with its own CORS

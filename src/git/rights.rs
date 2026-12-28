@@ -7,9 +7,9 @@ use crate::config::Client;
 use crate::git::request::{GitRequest, Service};
 use crate::policy::Pattern;
 
-/// One `git_read` or `git_push` entry.
+/// One `git_read` or `git_push` entry, or a `[[git.credential]]`'s `repos` entry.
 #[derive(Debug, Clone)]
-struct Entry {
+pub(crate) struct Entry {
     /// Lower case, as config validation stores it; compared exactly.
     host: String,
     /// The path part, without a trailing `/` or `.git`.
@@ -18,7 +18,7 @@ struct Entry {
 
 impl Entry {
     /// `p` has passed config validation: `host/path`, with the host in lower case.
-    fn new(p: &str) -> Entry {
+    pub(crate) fn new(p: &str) -> Entry {
         let (host, path) = p.split_once('/').expect("validated as host/path");
         let path = path.trim_end_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
@@ -28,7 +28,7 @@ impl Entry {
         }
     }
 
-    fn matches(&self, r: &GitRequest) -> bool {
+    pub(crate) fn matches(&self, r: &GitRequest) -> bool {
         self.host == r.host && self.path.matches(r.repo_name())
     }
 }

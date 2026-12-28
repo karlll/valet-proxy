@@ -149,6 +149,26 @@ impl GitError {
         )
     }
 
+    /// 502: the host answered 401 to the login of credential `name` (D56): the token is
+    /// wrong, expired or without access. Never the token itself.
+    pub fn login_refused(host: &str, name: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!("{host} refused the login of credential {name}; check its token_file"),
+        )
+    }
+
+    /// 502: the host wants a login, and no credential covers `host/repo` for this
+    /// client, which sends none of its own (D55, D56).
+    pub fn no_login(host: &str, repo: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!(
+                "{host} wants a login for {repo}, and no [[git.credential]] covers it for this client"
+            ),
+        )
+    }
+
     /// 504: no response headers in time, or the request body made no progress (D24).
     pub fn timeout(host: &str) -> GitError {
         Self::new(

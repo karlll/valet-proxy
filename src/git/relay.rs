@@ -31,6 +31,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::git::connect::not_public;
+use crate::git::credential::Login;
 use crate::git::error::GitError;
 use crate::git::request::{self, Endpoint, GitRequest};
 use crate::upstream::{Timeouts, idle_limited};
@@ -39,11 +40,11 @@ use crate::upstream::{Timeouts, idle_limited};
 pub const GIT_PROTOCOL: HeaderName = HeaderName::from_static("git-protocol");
 
 /// The headers passed from the client to the host (D47). Everything else is dropped:
-/// `X-Valet-Token`, `Origin`, `Cookie`, `Pragma`, hop-by-hop headers.
-pub const TO_HOST: [HeaderName; 6] = [
+/// `X-Valet-Token`, `Origin`, `Cookie`, `Pragma`, hop-by-hop headers. `Authorization`
+/// is not among them: [`forward`] sets it from the [`Login`] alone (D55, plan choice 2).
+pub const TO_HOST: [HeaderName; 5] = [
     ACCEPT,
     ACCEPT_LANGUAGE,
-    AUTHORIZATION,
     CONTENT_TYPE,
     CONTENT_ENCODING,
     GIT_PROTOCOL,
@@ -71,9 +72,11 @@ pub enum Scheme {
     Http,
 }
 
-/// Send `r` to its host with `headers`' listed headers and `body`, and stream the answer
-/// back. `valet_host` is the request's `Host`, which a rewritten redirect points to.
-/// Refusals and failures are [`GitError`]s.
+/// Send `r` to its host with `headers`' listed headers, `login` and `body`, and stream
+/// the answer back. `valet_host` is the request's `Host`, which a rewritten redirect
+/// points to. Refusals and failures are [`GitError`]s. When `login` is not the
+/// client's own, a 401 from the host is a 502 without `WWW-Authenticate`, so git does not
+/// ask for a login (D56).
 #[allow(clippy::too_many_arguments)]
 pub async fn forward(
     http: &reqwest::Client,
@@ -84,6 +87,7 @@ pub async fn forward(
     headers: &HeaderMap,
     body: Body,
     valet_host: &str,
+    login: &Login<'_>,
 ) -> Response {
     let url = upstream_url(r, scheme);
 
@@ -94,6 +98,16 @@ pub async fn forward(
         for value in headers.get_all(&name) {
             outgoing = outgoing.header(&name, value);
         }
+    }
+    // The one place a login is added (D55).
+    match login {
+        Login::PassThrough => {
+            for value in headers.get_all(AUTHORIZATION) {
+                outgoing = outgoing.header(AUTHORIZATION, value);
+            }
+        }
+        Login::Held { header, .. } => outgoing = outgoing.header(AUTHORIZATION, header.clone()),
+        Login::None => {}
     }
 
     let progress = Arc::new(Mutex::new(Progress {
@@ -142,8 +156,9 @@ pub async fn forward(
                 tracing::warn!(host = r.host, "git host has no public address");
                 return GitError::no_public_address(&np.host).into_response();
             }
-            // The HTTP client's text, not valet's: redacted like config text (D57).
-            let error = crate::key::redact_keys(&e.to_string());
+            // The HTTP client's text, not valet's: redacted like config text, and the
+            // login it was given by value (D57).
+            let error = login.redact(&e.to_string());
             tracing::warn!(host = r.host, %error, "git host request failed");
             return GitError::unreachable(r.host).into_response();
         }
@@ -190,6 +205,19 @@ pub async fn forward(
                 e.into_response()
             }
         };
+    }
+
+    if status == StatusCode::UNAUTHORIZED && !login.passes_client_login() {
+        tracing::warn!(
+            host = r.host,
+            credential = login.credential().unwrap_or("-"),
+            "git host refused the login"
+        );
+        return match login.credential() {
+            Some(name) => GitError::login_refused(r.host, name),
+            None => GitError::no_login(r.host, r.repo),
+        }
+        .into_response();
     }
 
     let mut resp = Response::builder().status(status);

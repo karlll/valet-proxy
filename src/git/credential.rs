@@ -4,11 +4,16 @@
 //!
 //! Errors name the credential and the file, never what the file holds.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
+use axum::http::HeaderValue;
 use secrecy::{ExposeSecret, SecretString};
+use zeroize::Zeroize;
 
 use crate::config::Git;
+use crate::git::request::GitRequest;
+use crate::git::rights::Entry;
 use crate::key::{
     FileProblem, REDACTED, RawProblem, read_private_file, redact_keys, secret_from_raw, shown,
 };
@@ -20,14 +25,101 @@ pub struct GitToken(SecretString);
 /// One loaded `[[git.credential]]`.
 struct Held {
     name: String,
-    #[allow(dead_code)]
-    repos: Vec<String>,
-    #[allow(dead_code)]
-    clients: Vec<String>,
-    #[allow(dead_code)]
+    repos: Vec<Entry>,
+    clients: HashSet<String>,
     username: String,
-    #[allow(dead_code)]
     token: GitToken,
+}
+
+impl Held {
+    /// `Authorization: Basic <base64 of username:token>`, marked sensitive so `http`'s
+    /// own `Debug` hides it (D58). Built per request, as `UpstreamKey::bearer`; the
+    /// buffers that held the token are zeroed.
+    fn basic(&self) -> HeaderValue {
+        let mut pair =
+            String::with_capacity(self.username.len() + 1 + self.token.0.expose_secret().len());
+        pair.push_str(&self.username);
+        pair.push(':');
+        pair.push_str(self.token.0.expose_secret());
+        let mut text = String::from("Basic ");
+        base64_into(pair.as_bytes(), &mut text);
+        pair.zeroize();
+        let mut value = HeaderValue::from_str(&text).expect("base64 is header-safe");
+        text.zeroize();
+        value.set_sensitive(true);
+        value
+    }
+}
+
+/// Standard base64 with padding (RFC 4648), as HTTP Basic wants it, appended to `out`.
+fn base64_into(bytes: &[u8], out: &mut String) {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    out.reserve(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[(n >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+}
+
+/// The login valet sends to a git host for one request (D53–D55), chosen by
+/// [`Credentials::choose`] after the checks, and handed to `relay::forward`, which never
+/// sees `Credentials` or `Live` (S15).
+pub enum Login<'a> {
+    /// The client is named in no credential: its own `Authorization` passes on (D47).
+    PassThrough,
+    /// A credential covers the repository for this client: its login replaces the
+    /// client's.
+    Held {
+        credential: &'a str,
+        header: HeaderValue,
+    },
+    /// The client is named in a credential, but none covers this repository: the host
+    /// gets no login at all (D55).
+    None,
+}
+
+impl Login<'_> {
+    /// Whether the client's own `Authorization` is passed on.
+    pub fn passes_client_login(&self) -> bool {
+        matches!(self, Login::PassThrough)
+    }
+
+    /// The credential's name, for the access log.
+    pub fn credential(&self) -> Option<&str> {
+        match self {
+            Login::Held { credential, .. } => Some(credential),
+            _ => None,
+        }
+    }
+
+    /// `text` with the held login's encoded token replaced by [`REDACTED`], then
+    /// [`redact_keys`]: for the HTTP client's error text in the relay (D57). The relay
+    /// holds the token only in this encoded form.
+    pub fn redact(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        if let Login::Held { header, .. } = self {
+            let encoded = header
+                .to_str()
+                .ok()
+                .and_then(|h| h.strip_prefix("Basic "))
+                .unwrap_or_default();
+            if !encoded.is_empty() && out.contains(encoded) {
+                out = out.replace(encoded, REDACTED);
+            }
+        }
+        redact_keys(&out)
+    }
 }
 
 /// Every `[[git.credential]]` of a config, in file order (D53), with its token.
@@ -106,14 +198,36 @@ impl Credentials {
                 })?;
                 Ok(Held {
                     name,
-                    repos: c.repos.clone(),
-                    clients: c.clients.clone(),
+                    repos: c.repos.iter().map(|p| Entry::new(p)).collect(),
+                    clients: c.clients.iter().cloned().collect(),
                     username: c.username.clone(),
                     token: GitToken(token),
                 })
             })
             .collect::<Result<_, _>>()?;
         Ok(Credentials { list })
+    }
+
+    /// The login for `client`'s request `r`, which has passed every check, its rights
+    /// included (D54). A client named in no credential passes its own on; otherwise the
+    /// first credential, in file order, that names the client and covers the repository
+    /// (D53), or none at all (D55).
+    pub fn choose(&self, client: &str, r: &GitRequest) -> Login<'_> {
+        let mut named = self
+            .list
+            .iter()
+            .filter(|h| h.clients.contains(client))
+            .peekable();
+        if named.peek().is_none() {
+            return Login::PassThrough;
+        }
+        match named.find(|h| h.repos.iter().any(|e| e.matches(r))) {
+            Some(h) => Login::Held {
+                credential: &h.name,
+                header: h.basic(),
+            },
+            None => Login::None,
+        }
     }
 
     /// How many credentials are loaded, for the log.
@@ -219,6 +333,132 @@ mod tests {
             format!("token = \"{REDACTED}\" and {REDACTED}"),
         );
         assert_eq!(creds.redact("nothing here"), "nothing here");
+    }
+
+    /// Credentials built in memory: `(name, repos, clients, token)`, in file order.
+    fn creds(list: &[(&str, &[&str], &[&str], &str)]) -> Credentials {
+        Credentials {
+            list: list
+                .iter()
+                .map(|(name, repos, clients, token)| Held {
+                    name: (*name).into(),
+                    repos: repos.iter().map(|p| Entry::new(p)).collect(),
+                    clients: clients.iter().map(|c| c.to_string()).collect(),
+                    username: "x-access-token".into(),
+                    token: GitToken(SecretString::from(token.to_string())),
+                })
+                .collect(),
+        }
+    }
+
+    /// The login `c` chooses for `client` fetching `repo` (`host/path`): the
+    /// credential's name and header, `passthrough` or `none`.
+    fn chosen(c: &Credentials, client: &str, repo: &str) -> String {
+        let path = format!("/git/{repo}/git-upload-pack");
+        let r = crate::git::request::parse(&axum::http::Method::POST, &path, None).unwrap();
+        match c.choose(client, &r) {
+            Login::PassThrough => "passthrough".into(),
+            Login::None => "none".into(),
+            Login::Held { credential, header } => {
+                assert!(header.is_sensitive());
+                format!("{credential} {}", header.to_str().unwrap())
+            }
+        }
+    }
+
+    fn basic(token: &str) -> String {
+        let mut out = "Basic ".to_string();
+        base64_into(format!("x-access-token:{token}").as_bytes(), &mut out);
+        out
+    }
+
+    #[test]
+    fn base64_matches_rfc_4648() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+            ("x-access-token:t?>", "eC1hY2Nlc3MtdG9rZW46dD8+"),
+        ] {
+            let mut out = String::new();
+            base64_into(plain.as_bytes(), &mut out);
+            assert_eq!(out, encoded, "{plain}");
+        }
+    }
+
+    #[test]
+    fn the_first_matching_credential_wins() {
+        let c = creds(&[
+            ("narrow", &["github.com/o/r"], &["rig"], "t1"),
+            ("broad", &["github.com/o/*"], &["rig"], "t2"),
+        ]);
+        assert_eq!(
+            chosen(&c, "rig", "github.com/o/r"),
+            format!("narrow {}", basic("t1"))
+        );
+        assert_eq!(
+            chosen(&c, "rig", "github.com/o/other"),
+            format!("broad {}", basic("t2"))
+        );
+        // Reversed order: the broad one wins everywhere (D53).
+        let c = creds(&[
+            ("broad", &["github.com/o/*"], &["rig"], "t2"),
+            ("narrow", &["github.com/o/r"], &["rig"], "t1"),
+        ]);
+        assert_eq!(
+            chosen(&c, "rig", "github.com/o/r"),
+            format!("broad {}", basic("t2"))
+        );
+    }
+
+    #[test]
+    fn a_credential_serves_only_the_clients_it_names() {
+        let c = creds(&[
+            ("a", &["github.com/o/*"], &["other"], "t1"),
+            ("b", &["github.com/x/*"], &["rig"], "t2"),
+        ]);
+        // `rig` is named in `b` only: `a`'s repositories get no login at all (D55).
+        assert_eq!(chosen(&c, "rig", "github.com/o/r"), "none");
+        assert_eq!(
+            chosen(&c, "rig", "github.com/x/r"),
+            format!("b {}", basic("t2"))
+        );
+        // A client named in no credential keeps its own login (D47).
+        assert_eq!(chosen(&c, "plain", "github.com/o/r"), "passthrough");
+        assert_eq!(
+            chosen(&Credentials::default(), "rig", "github.com/o/r"),
+            "passthrough"
+        );
+    }
+
+    #[test]
+    fn a_repository_outside_repos_gets_none_for_a_named_client() {
+        let c = creds(&[("gh", &["github.com/o/r"], &["rig"], "t1")]);
+        assert_eq!(
+            chosen(&c, "rig", "github.com/o/r.git"),
+            format!("gh {}", basic("t1"))
+        );
+        assert_eq!(chosen(&c, "rig", "github.com/o/r2"), "none");
+        assert_eq!(chosen(&c, "rig", "github.com/O/r"), "none");
+    }
+
+    /// The relay's error text has the held login's encoded token replaced (D57).
+    #[test]
+    fn a_held_login_is_redacted_from_error_text() {
+        let c = creds(&[("gh", &["github.com/o/r"], &["rig"], "plain-token")]);
+        let path = "/git/github.com/o/r/git-upload-pack";
+        let r = crate::git::request::parse(&axum::http::Method::POST, path, None).unwrap();
+        let login = c.choose("rig", &r);
+        let encoded = basic("plain-token")["Basic ".len()..].to_owned();
+        let text = format!("error sending request: header {encoded} rejected");
+        let redacted = login.redact(&text);
+        assert!(!redacted.contains(&encoded), "{redacted}");
+        assert!(redacted.contains(REDACTED), "{redacted}");
+        assert_eq!(Login::PassThrough.redact("no login here"), "no login here");
     }
 
     #[test]

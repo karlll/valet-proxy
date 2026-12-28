@@ -13,7 +13,14 @@ the version covers.
   `0600`), the repositories it is for and the clients that may use it. valet reads the
   file at start and on SIGHUP, and refuses to start, or keeps the running config, if it
   cannot. The `valet listening` and `config reloaded` log lines have a `credentials`
-  count. valet does not yet send these tokens to the host.
+  count.
+- valet sends a held token to the git host: for a request by a client named in a
+  credential's `clients`, to a repository in its `repos`, the first such credential's
+  login goes to the host as `Authorization: Basic`. Such a client's own `Authorization`
+  is never forwarded, on any repository. If the host then answers 401, valet answers
+  502 with a `valet:` line naming the credential (or saying none covers the
+  repository), without `WWW-Authenticate`, so git does not ask for a login. Clients
+  named in no credential work as before. The access log has a `credential` field.
 - Error and log messages that quote config text or an HTTP client error now hide git
   hosts' tokens too (GitHub `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`,
   GitLab `glpat-`, Bitbucket `ATBB`), as they hide OpenRouter keys; a failed reload's

@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::cors;
 use crate::error::ApiError;
-use crate::git::{self, GitAccess, GitError};
+use crate::git::{self, GitAccess, GitCredential, GitError};
 use crate::upstream::{RequestedModel, X_RATELIMIT_REMAINING, set_rate_headers};
 use crate::{AppState, Live};
 
@@ -101,9 +101,10 @@ pub async fn front(State(state): State<AppState>, mut req: Request, next: Next) 
     resp
 }
 
-/// One log line per request: method, path, origin, client, model, git, status, latency.
-/// `git` is `read` or `push` for a request that parsed as git's, `-` otherwise (plan
-/// choice 7); the query, which names the service, is not logged.
+/// One log line per request: method, path, origin, client, model, git, credential,
+/// status, latency. `git` is `read` or `push` for a request that parsed as git's, `-`
+/// otherwise (plan choice 7); the query, which names the service, is not logged.
+/// `credential` names the `[[git.credential]]` whose login went to the host, or `-`.
 /// Header values other than `Origin` and bodies are never logged (S3, S9, D15); the
 /// model is the body's `model` string, clipped, set by `forward` as [`RequestedModel`].
 pub async fn access_log(req: Request, next: Next) -> Response {
@@ -122,6 +123,10 @@ pub async fn access_log(req: Request, next: Next) -> Response {
         .get::<RequestedModel>()
         .map(|m| m.0.as_str());
     let git = resp.extensions().get::<GitAccess>().map(|g| g.0);
+    let credential = resp
+        .extensions()
+        .get::<GitCredential>()
+        .map(|c| c.0.as_str());
     tracing::info!(
         %method,
         path,
@@ -129,6 +134,7 @@ pub async fn access_log(req: Request, next: Next) -> Response {
         client = client.unwrap_or("-"),
         model = model.unwrap_or("-"),
         git = git.unwrap_or("-"),
+        credential = credential.unwrap_or("-"),
         status = resp.status().as_u16(),
         latency_ms = start.elapsed().as_secs_f64() * 1000.0,
         "request",
