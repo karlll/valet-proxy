@@ -31,6 +31,7 @@ use axum::routing::{get, post};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::git::Rights;
+use crate::git::credential::Credentials;
 use crate::key::UpstreamKey;
 use crate::policy::Policy;
 use crate::ratelimit::Limiter;
@@ -65,12 +66,14 @@ pub struct Live {
     policies: HashMap<String, Policy>,
     /// Each client's git [`Rights`], by name.
     rights: HashMap<String, Rights>,
+    /// The git hosts' tokens held by valet (D51), loaded with the config.
+    credentials: Credentials,
 }
 
 impl Live {
-    /// `config` must have passed [`Config::validate`], and `key` come from its
-    /// `[upstream]`.
-    pub fn new(config: Config, key: Option<UpstreamKey>) -> Live {
+    /// `config` must have passed [`Config::validate`], and `key` and `credentials` come
+    /// from it.
+    pub fn new(config: Config, key: Option<UpstreamKey>, credentials: Credentials) -> Live {
         debug_assert_eq!(config.upstream.is_some(), key.is_some());
         Live {
             policies: config
@@ -85,12 +88,18 @@ impl Live {
                 .collect(),
             config,
             key,
+            credentials,
         }
     }
 
     /// The policy of the client named `name`, if there is one.
     pub fn policy(&self, name: &str) -> Option<&Policy> {
         self.policies.get(name)
+    }
+
+    /// The git hosts' tokens held by valet.
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
     }
 
     /// The git rights of the client named `name`, if there is one.
@@ -104,6 +113,8 @@ impl Live {
 pub struct Reloaded {
     /// Clients in the new config.
     pub clients: usize,
+    /// `[[git.credential]]`s in the new config, each with its token loaded.
+    pub credentials: usize,
     /// Tables that changed but take effect only after a restart: `"listen"`, `"log"`.
     pub needs_restart: Vec<&'static str>,
 }
@@ -112,8 +123,12 @@ impl AppState {
     /// `config` must have passed [`Config::validate`]. Timeouts are D24's defaults.
     /// Fails when the HTTP clients cannot be built, as on a system without CA
     /// certificates (#46); `main.rs` calls it before it listens.
-    pub fn new(config: Config, key: Option<UpstreamKey>) -> Result<Self, String> {
-        Self::build(Live::new(config, key), Timeouts::default())
+    pub fn new(
+        config: Config,
+        key: Option<UpstreamKey>,
+        credentials: Credentials,
+    ) -> Result<Self, String> {
+        Self::build(Live::new(config, key, credentials), Timeouts::default())
     }
 
     fn build(live: Live, timeouts: Timeouts) -> Result<Self, String> {
@@ -162,12 +177,17 @@ impl AppState {
             .clone()
     }
 
-    /// Swap in `config` and `key`, already loaded and validated (D36). Requests already
+    /// Swap in `config`, `key` and `credentials`, already loaded and validated (D36, D59). Requests already
     /// running, open streams included, keep their snapshot; rate-limit buckets carry
     /// over by client name. `[[listen]]` and `[log]` are not reloaded: the snapshot keeps
     /// the ones valet started with, and [`Reloaded::needs_restart`] names those that
     /// differ in `config`.
-    pub fn reload(&self, mut config: Config, key: Option<UpstreamKey>) -> Reloaded {
+    pub fn reload(
+        &self,
+        mut config: Config,
+        key: Option<UpstreamKey>,
+        credentials: Credentials,
+    ) -> Reloaded {
         let mut live = self.0.live.write().unwrap_or_else(|e| e.into_inner());
         // `[[listen]]` and `[log]` stay as valet started (D36): the running snapshot
         // always holds those, so compare with it and carry them over.
@@ -182,11 +202,12 @@ impl AppState {
         config.log = live.config.log.clone();
         let reloaded = Reloaded {
             clients: config.client.len(),
+            credentials: credentials.len(),
             needs_restart,
         };
         self.0.limiter.reconfigure(rates(&config));
         self.0.git_limiter.reconfigure(git_rates(&config));
-        *live = Arc::new(Live::new(config, key));
+        *live = Arc::new(Live::new(config, key, credentials));
         reloaded
     }
 
@@ -209,9 +230,12 @@ impl AppState {
                 }
                 let key =
                     key::load_optional(config.upstream.as_ref()).map_err(|e| e.to_string())?;
-                Ok((config, key))
+                // The token files too, all or nothing (D59).
+                let credentials =
+                    Credentials::load(config.git.as_ref()).map_err(|e| e.to_string())?;
+                Ok((config, key, credentials))
             });
-        let (config, key) = match loaded {
+        let (config, key, credentials) = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
                 tracing::error!(%error, "reload failed; keeping the running config");
@@ -220,10 +244,11 @@ impl AppState {
         };
         let origins = config.cors.origins.len();
         let services = config.services();
-        let reloaded = self.reload(config, key);
+        let reloaded = self.reload(config, key, credentials);
         tracing::info!(
             config = %path.display(),
             clients = reloaded.clients,
+            credentials = reloaded.credentials,
             origins,
             services,
             "config reloaded",

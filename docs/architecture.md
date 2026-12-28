@@ -56,10 +56,11 @@ ends. `AppState::reload` swaps in a new `Live` and reconfigures the limiter in p
 timeouts are outside `Live` and never reload.
 
 `AppState::reload_from_file` is what SIGHUP does: the startup path — `config::load`,
-`key::load` — then `AppState::reload`, logged (`config reloaded` at `info`, a `needs a
+`key::load`, `git::credential::Credentials::load` for the git hosts' token files (D59) —
+then `AppState::reload`, logged (`config reloaded` at `info`, a `needs a
 restart` line at `warn` per table in `Reloaded::needs_restart`). If loading fails, the
 running `Live` stays and the startup error text is logged at `error`: it names the file
-and the config key, never key material. The binary (`src/main.rs`) installs the SIGHUP
+and the config key, never key material or a token. The binary (`src/main.rs`) installs the SIGHUP
 handler before serving (so a SIGHUP never ends valet) and calls `reload_from_file` from
 a task beside `axum::serve` that stops with the server. The reload rules are in § 4.
 

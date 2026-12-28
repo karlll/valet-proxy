@@ -164,6 +164,11 @@ fn test_key(config: &Config, key: &str) -> Option<key::UpstreamKey> {
     Some(key::load_with_env(upstream, |_| Ok(key.to_owned())).unwrap())
 }
 
+/// The config's `[[git.credential]]` tokens, read from their files.
+pub fn test_credentials(config: &Config) -> valet_proxy::git::credential::Credentials {
+    valet_proxy::git::credential::Credentials::load(config.git.as_ref()).unwrap()
+}
+
 pub async fn spawn_valet(builder: &ConfigBuilder) -> TestValet {
     spawn_valet_timeouts(builder, Timeouts::default()).await
 }
@@ -189,7 +194,8 @@ pub async fn spawn_valet_git(
     let addr = listener.local_addr().unwrap();
     let config = builder.build(addr);
     let key = test_key(&config, TEST_KEY);
-    let state = AppState::new(config, key)
+    let credentials = test_credentials(&config);
+    let state = AppState::new(config, key, credentials)
         .unwrap()
         .with_timeouts(timeouts)
         .with_git_test_client(git_client);
@@ -286,7 +292,8 @@ impl TestValet {
     pub fn reload(&self, builder: &ConfigBuilder, key: &str) -> valet_proxy::Reloaded {
         let config = builder.build(self.addr);
         let key = test_key(&config, key);
-        self.state.reload(config, key)
+        let credentials = test_credentials(&config);
+        self.state.reload(config, key, credentials)
     }
 
     /// Send `req` on a fresh connection and read the whole response.

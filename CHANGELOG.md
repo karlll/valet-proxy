@@ -7,6 +7,14 @@ the version covers.
 
 ## [Unreleased]
 
+### Added
+
+- `[[git.credential]]` in the config: a git host's token in a `token_file` (mode
+  `0600`), the repositories it is for and the clients that may use it. valet reads the
+  file at start and on SIGHUP, and refuses to start, or keeps the running config, if it
+  cannot. The `valet listening` and `config reloaded` log lines have a `credentials`
+  count. valet does not yet send these tokens to the host.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

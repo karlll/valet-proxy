@@ -190,13 +190,17 @@ async fn run() -> Result<(), String> {
     init_logging(config.log.format);
     // Fail closed (S10): [upstream] without its key stops startup.
     let key = key::load_optional(config.upstream.as_ref()).map_err(|e| e.to_string())?;
+    // And without a git host's token that the config names (D58).
+    let credentials = valet_proxy::git::credential::Credentials::load(config.git.as_ref())
+        .map_err(|e| e.to_string())?;
+    let credential_count = credentials.len();
 
     let address = config.listen[0].address;
     let clients = config.client.len();
     let origins = config.cors.origins.len();
     let services = config.services();
     // Before listening: without CA certificates, valet stops here with a message (#46).
-    let state = AppState::new(config, key)?;
+    let state = AppState::new(config, key, credentials)?;
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|e| format!("cannot listen on {address}: {e}"))?;
@@ -204,6 +208,7 @@ async fn run() -> Result<(), String> {
         %address,
         config = %path.display(),
         clients,
+        credentials = credential_count,
         origins,
         services,
         "valet listening",

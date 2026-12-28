@@ -286,7 +286,7 @@ fn a_reload_cannot_add_git_to_a_valet_that_is_not_on_loopback() {
         Ok(TEST_KEY.to_owned())
     })
     .unwrap();
-    let state = valet_proxy::AppState::new(running, Some(key)).unwrap();
+    let state = valet_proxy::AppState::new(running, Some(key), Default::default()).unwrap();
 
     let path = std::env::temp_dir().join(format!("valet-reload-git-{}.toml", std::process::id()));
     let new = config(
@@ -299,4 +299,61 @@ fn a_reload_cannot_add_git_to_a_valet_that_is_not_on_loopback() {
     std::fs::remove_file(&path).unwrap();
     assert!(err.contains("restart"), "{err}");
     assert_eq!(state.live().config.services(), "inference");
+}
+
+/// M6 T1: a git-only config with one `[[git.credential]]` whose token is in `token_file`.
+fn credential_config(token_file: &std::path::Path) -> String {
+    format!(
+        "[[listen]]\naddress = \"127.0.0.1:8080\"\nhosts = [\"x\"]\n\n[git]\nhosts = [\"github.com\"]\n\n\
+         [[git.credential]]\nname = \"github\"\nrepos = [\"github.com/owner/repo\"]\nclients = [\"c\"]\n\
+         token_file = \"{}\"\n\n[[client]]\nname = \"c\"\ntoken_sha256 = \"{TOKEN_SHA256}\"\n\
+         git_read = [\"github.com/*\"]\n",
+        token_file.display()
+    )
+}
+
+/// A reload rereads the token files (D59); one that cannot be read keeps the running
+/// config and its tokens, and the error names the credential, not the token.
+#[test]
+fn a_reload_rereads_token_files_all_or_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("valet-reload-cred-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = dir.join("github.token");
+    let write_token = |text: &str, mode: u32| {
+        std::fs::write(&token, text).unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let config_path = dir.join("valet.toml");
+    std::fs::write(&config_path, credential_config(&token)).unwrap();
+
+    write_token("ghp_FIRSTTOKEN0123456789abcdefABCDEF01\n", 0o600);
+    let running = valet_proxy::config::load(&config_path).unwrap();
+    let credentials = test_credentials(&running);
+    let state = valet_proxy::AppState::new(running, None, credentials).unwrap();
+    assert_eq!(state.live().credentials().len(), 1);
+
+    write_token("ghp_SECONDTOKEN123456789abcdefABCDEF01\n", 0o600);
+    let reloaded = state.reload_from_file(&config_path).unwrap();
+    assert_eq!(reloaded.credentials, 1);
+
+    let secret = "ghp_THIRDTOKEN0123456789abcdefABCDEF01";
+    write_token(secret, 0o644);
+    let err = state.reload_from_file(&config_path).unwrap_err();
+    assert!(
+        err.contains("\"github\"") && err.contains("chmod 600"),
+        "{err}"
+    );
+    assert!(!err.contains(secret), "{err}");
+    // The running config keeps its credential.
+    assert_eq!(
+        state.live().credentials().names().collect::<Vec<_>>(),
+        ["github"]
+    );
+
+    std::fs::remove_file(&token).unwrap();
+    let err = state.reload_from_file(&config_path).unwrap_err();
+    assert!(err.contains("cannot read token file"), "{err}");
+    assert_eq!(state.live().credentials().len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -8,6 +8,7 @@
 //! [`error`] how valet answers (D48).
 
 pub mod connect;
+pub mod credential;
 pub mod error;
 pub mod relay;
 pub mod request;

@@ -93,6 +93,28 @@ pub struct Git {
     /// The hosts git may be relayed to: `name` or `name:port`, never an IP address.
     /// Stored lowercase after validation.
     pub hosts: Vec<String>,
+    /// Logins valet holds for these hosts (D51), in file order (D53).
+    #[serde(default)]
+    pub credential: Vec<Credential>,
+}
+
+/// `[[git.credential]]`: a host's token that valet adds to matching requests (D51, D54,
+/// D58). The token itself is in `token_file`, read by `git::credential`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Credential {
+    /// Shown in errors and logs: letters, digits, `-`, `_` and `.`; unique.
+    pub name: String,
+    /// The repositories it is for: `host/path` patterns as `git_read` (D44).
+    pub repos: Vec<String>,
+    /// The clients that may use it, each with git rights (D54).
+    pub clients: Vec<String>,
+    /// The user name sent with the token. GitHub and Gitea take any; GitLab wants
+    /// `oauth2`, Bitbucket the account name.
+    #[serde(default = "default_git_username")]
+    pub username: String,
+    /// An absolute path to a file holding the token, mode `0600` (D58).
+    pub token_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -185,6 +207,13 @@ fn default_requests_per_minute() -> u32 {
     DEFAULT_REQUESTS_PER_MINUTE
 }
 
+/// Default `[[git.credential]] username` (plan choice 4).
+pub const DEFAULT_GIT_USERNAME: &str = "x-access-token";
+
+fn default_git_username() -> String {
+    DEFAULT_GIT_USERNAME.to_owned()
+}
+
 fn default_git_requests_per_minute() -> u32 {
     DEFAULT_GIT_REQUESTS_PER_MINUTE
 }
@@ -266,7 +295,8 @@ impl Config {
         self.validate_upstream()?;
         self.validate_git()?;
         self.validate_cors()?;
-        self.validate_clients()
+        self.validate_clients()?;
+        self.validate_credentials()
     }
 
     /// The services this config turns on, for the log.
@@ -392,6 +422,94 @@ impl Config {
             check_git_host(h).map_err(|m| invalid(&key, m))?;
             if !seen.insert(h.clone()) {
                 return Err(invalid(key, format!("{h:?} is listed twice")));
+            }
+        }
+        Ok(())
+    }
+
+    /// `[[git.credential]]` (D51, D54, D58), after the clients, which it names.
+    fn validate_credentials(&mut self) -> Result<(), ValidationError> {
+        let Some(git) = &mut self.git else {
+            return Ok(());
+        };
+        let mut names = HashSet::new();
+        for (i, c) in git.credential.iter_mut().enumerate() {
+            let key = |field: &str| format!("git.credential[{i}].{field}");
+            if c.name.is_empty()
+                || !c
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err(invalid(
+                    key("name"),
+                    format!(
+                        "{:?}: letters, digits, `-`, `_` and `.` only, such as \"github\"",
+                        c.name
+                    ),
+                ));
+            }
+            if !names.insert(c.name.clone()) {
+                return Err(invalid(key("name"), format!("{:?} is used twice", c.name)));
+            }
+            if c.repos.is_empty() {
+                return Err(invalid(
+                    key("repos"),
+                    "must list the repositories the token is for, such as \"github.com/owner/repo\"",
+                ));
+            }
+            for (j, p) in c.repos.iter_mut().enumerate() {
+                *p = check_git_pattern(p, &git.hosts)
+                    .map_err(|m| invalid(format!("git.credential[{i}].repos[{j}]"), m))?;
+            }
+            if c.clients.is_empty() {
+                return Err(invalid(
+                    key("clients"),
+                    "must name the clients that may use the token (D54)",
+                ));
+            }
+            let mut seen = HashSet::new();
+            for (j, name) in c.clients.iter().enumerate() {
+                let k = format!("git.credential[{i}].clients[{j}]");
+                let Some(client) = self.client.iter().find(|cl| &cl.name == name) else {
+                    return Err(invalid(k, format!("{name:?} is not a [[client]]")));
+                };
+                if !client.has_git_rights() {
+                    return Err(invalid(
+                        k,
+                        format!("client {name:?} has no git_read or git_push"),
+                    ));
+                }
+                if !seen.insert(name) {
+                    return Err(invalid(k, format!("{name:?} is listed twice")));
+                }
+            }
+            if c.username.is_empty()
+                || c.username.contains(':')
+                || !c.username.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return Err(invalid(
+                    key("username"),
+                    "printable ASCII without spaces or `:`, such as \"x-access-token\"",
+                ));
+            }
+            if c.token_file
+                .to_str()
+                .is_some_and(crate::key::looks_like_key)
+            {
+                return Err(invalid(
+                    key("token_file"),
+                    "looks like the token itself; set it to the path of a file that holds the token",
+                ));
+            }
+            if !c.token_file.is_absolute() {
+                return Err(invalid(
+                    key("token_file"),
+                    format!(
+                        "{} must be an absolute path",
+                        crate::key::shown(&c.token_file)
+                    ),
+                ));
             }
         }
         Ok(())
@@ -1278,6 +1396,161 @@ git_read = ["GitHub.com/Owner/*"]
         assert!(client.has_git_rights());
         assert!(client.models.is_none());
         assert_eq!(client.git_requests_per_minute, 300);
+    }
+
+    /// `GIT` with `credentials` appended: `[[git.credential]]` tables.
+    fn with_credentials(credentials: &str) -> String {
+        format!("{GIT}{credentials}")
+    }
+
+    const CREDENTIAL: &str = r#"
+[[git.credential]]
+name = "github"
+repos = ["GitHub.com/Owner/repo"]
+clients = ["git"]
+token_file = "/etc/valet/github.token"
+"#;
+
+    #[test]
+    fn credentials_load_in_file_order_with_defaults() {
+        let second = CREDENTIAL
+            .replace("\"github\"", "\"other\"")
+            .replace("Owner/repo", "Owner/*")
+            .replace("token_file", "username = \"oauth2\"\ntoken_file");
+        let c = validated(&with_credentials(&format!("{CREDENTIAL}{second}"))).unwrap();
+        let creds = &c.git.as_ref().unwrap().credential;
+        assert_eq!(creds.len(), 2);
+        assert_eq!(creds[0].name, "github");
+        assert_eq!(creds[0].repos, ["github.com/Owner/repo"]);
+        assert_eq!(creds[0].clients, ["git"]);
+        assert_eq!(creds[0].username, DEFAULT_GIT_USERNAME);
+        assert_eq!(creds[0].token_file, Path::new("/etc/valet/github.token"));
+        assert_eq!(creds[1].name, "other");
+        assert_eq!(creds[1].username, "oauth2");
+    }
+
+    #[test]
+    fn a_config_without_credentials_has_none() {
+        assert!(validated(GIT).unwrap().git.unwrap().credential.is_empty());
+    }
+
+    /// Each refusal of `[[git.credential]]`, by the key it names and a word of its message.
+    #[test]
+    fn credential_errors() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "name = \"github\"",
+                "name = \"\"",
+                "git.credential[0].name",
+                "letters",
+            ),
+            (
+                "name = \"github\"",
+                "name = \"git hub\"",
+                "git.credential[0].name",
+                "letters",
+            ),
+            (
+                "repos = [\"GitHub.com/Owner/repo\"]",
+                "repos = []",
+                "git.credential[0].repos",
+                "must list",
+            ),
+            (
+                "GitHub.com/Owner/repo",
+                "gitlab.com/Owner/repo",
+                "git.credential[0].repos[0]",
+                "[git].hosts",
+            ),
+            (
+                "GitHub.com/Owner/repo",
+                "GitHub.com",
+                "git.credential[0].repos[0]",
+                "host/path",
+            ),
+            (
+                "clients = [\"git\"]",
+                "clients = []",
+                "git.credential[0].clients",
+                "must name",
+            ),
+            (
+                "clients = [\"git\"]",
+                "clients = [\"nobody\"]",
+                "git.credential[0].clients[0]",
+                "not a [[client]]",
+            ),
+            (
+                "clients = [\"git\"]",
+                "clients = [\"git\", \"git\"]",
+                "git.credential[0].clients[1]",
+                "twice",
+            ),
+            (
+                "token_file",
+                "username = \"a:b\"\ntoken_file",
+                "git.credential[0].username",
+                "`:`",
+            ),
+            (
+                "token_file",
+                "username = \"\"\ntoken_file",
+                "git.credential[0].username",
+                "printable",
+            ),
+            (
+                "token_file",
+                "username = \"a b\"\ntoken_file",
+                "git.credential[0].username",
+                "printable",
+            ),
+            (
+                "/etc/valet/github.token",
+                "github.token",
+                "git.credential[0].token_file",
+                "absolute",
+            ),
+        ];
+        for (from, to, key, word) in cases {
+            let text = with_credentials(&CREDENTIAL.replace(from, to));
+            let err = validated(&text).expect_err(to);
+            assert_eq!(&err.key, key, "{to}");
+            assert!(err.message.contains(word), "{to}: {}", err.message);
+        }
+    }
+
+    #[test]
+    fn a_credential_name_is_used_once() {
+        let err = validated(&with_credentials(&format!("{CREDENTIAL}{CREDENTIAL}"))).unwrap_err();
+        assert_eq!(err.key, "git.credential[1].name");
+        assert!(err.message.contains("twice"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_credential_client_needs_git_rights() {
+        let text = format!(
+            "{}\n[[client]]\nname = \"models\"\ntoken_sha256 = \"{}\"\nmodels = [\"*\"]\n{}",
+            both(),
+            "b".repeat(64),
+            CREDENTIAL.replace("[\"git\"]", "[\"models\"]"),
+        );
+        let err = validated(&text).unwrap_err();
+        assert_eq!(err.key, "git.credential[0].clients[0]");
+        assert!(err.message.contains("no git_read"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_token_as_token_file_is_refused_without_showing_it() {
+        let token = "sk-or-v1-0123456789abcdef0123456789abcdef";
+        let text = with_credentials(&CREDENTIAL.replace("/etc/valet/github.token", token));
+        let err = validated(&text).unwrap_err();
+        assert_eq!(err.key, "git.credential[0].token_file");
+        assert!(
+            err.message.contains("looks like the token itself"),
+            "{}",
+            err.message
+        );
+        assert!(!err.to_string().contains(token), "{err}");
     }
 
     #[test]

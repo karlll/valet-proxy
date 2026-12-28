@@ -95,7 +95,7 @@ pub fn redact_keys(text: &str) -> String {
     out
 }
 
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     redact_keys(&path.display().to_string())
 }
 
@@ -115,28 +115,53 @@ impl UpstreamKey {
 
     /// Build a key from raw text: trim surrounding whitespace (a trailing newline in a
     /// key file is usual), check it, and zero `raw` afterwards whatever the outcome.
-    fn from_raw(mut raw: String, source_name: &str) -> Result<Self, KeyError> {
-        let result = (|| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(KeyError::Empty {
+    fn from_raw(raw: String, source_name: &str) -> Result<Self, KeyError> {
+        secret_from_raw(raw)
+            .map(UpstreamKey)
+            .map_err(|problem| match problem {
+                RawProblem::Empty => KeyError::Empty {
                     source_name: source_name.to_owned(),
-                });
-            }
-            if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(KeyError::NotHeaderSafe {
+                },
+                RawProblem::NotHeaderSafe | RawProblem::MultiLine => KeyError::NotHeaderSafe {
                     source_name: source_name.to_owned(),
-                });
-            }
-            // Exact capacity, so `SecretString::from` (which boxes the string) does not
-            // reallocate and leave an unzeroed copy behind.
-            let mut exact = String::with_capacity(trimmed.len());
-            exact.push_str(trimmed);
-            Ok(UpstreamKey(SecretString::from(exact)))
-        })();
-        raw.zeroize();
-        result
+                },
+            })
     }
+}
+
+/// What is wrong with a secret's text ([`secret_from_raw`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawProblem {
+    Empty,
+    /// A line break inside it, after trimming.
+    MultiLine,
+    /// A space or a character that is not printable ASCII.
+    NotHeaderSafe,
+}
+
+/// A secret from raw text, for the OpenRouter key and git hosts' tokens (D58): surrounding
+/// whitespace trimmed, then it must be one non-empty run of printable ASCII. `raw` is
+/// zeroed afterwards whatever the outcome.
+pub(crate) fn secret_from_raw(mut raw: String) -> Result<SecretString, RawProblem> {
+    let result = (|| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(RawProblem::Empty);
+        }
+        if trimmed.contains(['\n', '\r']) {
+            return Err(RawProblem::MultiLine);
+        }
+        if !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(RawProblem::NotHeaderSafe);
+        }
+        // Exact capacity, so `SecretString::from` (which boxes the string) does not
+        // reallocate and leave an unzeroed copy behind.
+        let mut exact = String::with_capacity(trimmed.len());
+        exact.push_str(trimmed);
+        Ok(SecretString::from(exact))
+    })();
+    raw.zeroize();
+    result
 }
 
 /// Load the key from `upstream.key_env` or `upstream.key_file`. Config validation
@@ -180,34 +205,47 @@ pub fn load_with_env(
 }
 
 fn load_file(path: &Path) -> Result<UpstreamKey, KeyError> {
-    let read_err = |source| KeyError::FileRead {
-        path: path.to_owned(),
-        source,
-    };
-    check_permissions(path)?;
-    let raw = std::fs::read_to_string(path).map_err(read_err)?;
+    let raw = read_private_file(path).map_err(|problem| match problem {
+        FileProblem::Read(source) => KeyError::FileRead {
+            path: path.to_owned(),
+            source,
+        },
+        FileProblem::Mode(mode) => KeyError::Permissions {
+            path: path.to_owned(),
+            mode,
+        },
+    })?;
     UpstreamKey::from_raw(raw, &format!("key file {}", path.display()))
 }
 
+/// Why a file holding a secret could not be read ([`read_private_file`]).
+#[derive(Debug)]
+pub(crate) enum FileProblem {
+    Read(std::io::Error),
+    /// Readable by group or others: the file's mode.
+    Mode(u32),
+}
+
+/// The text of a file that holds a secret: the key file, or a git host's token file
+/// (D58). The file must not be readable by group or others.
+pub(crate) fn read_private_file(path: &Path) -> Result<String, FileProblem> {
+    check_permissions(path)?;
+    std::fs::read_to_string(path).map_err(FileProblem::Read)
+}
+
 #[cfg(unix)]
-fn check_permissions(path: &Path) -> Result<(), KeyError> {
+fn check_permissions(path: &Path) -> Result<(), FileProblem> {
     use std::os::unix::fs::PermissionsExt;
-    let meta = std::fs::metadata(path).map_err(|source| KeyError::FileRead {
-        path: path.to_owned(),
-        source,
-    })?;
+    let meta = std::fs::metadata(path).map_err(FileProblem::Read)?;
     let mode = meta.permissions().mode() & 0o7777;
     if mode & 0o077 != 0 {
-        return Err(KeyError::Permissions {
-            path: path.to_owned(),
-            mode,
-        });
+        return Err(FileProblem::Mode(mode));
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn check_permissions(_path: &Path) -> Result<(), KeyError> {
+fn check_permissions(_path: &Path) -> Result<(), FileProblem> {
     Ok(())
 }
 
