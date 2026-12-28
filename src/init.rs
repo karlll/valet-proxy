@@ -1,0 +1,325 @@
+//! `valet init` (F27, D50): a first config for inference, git or both, written once.
+//!
+//! It never edits a config (D23 stands): the file is created with `create_new`, so an
+//! existing one is left as it was. It never asks for the OpenRouter key either (plan
+//! choice 8): with `--openrouter` it names a `key_file` and says how to create it. The
+//! tokens are printed once, in the text to paste into the client, and stored only as
+//! hashes.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::token;
+
+/// The address `valet init` listens on, and the `Host` it accepts.
+pub const ADDRESS: &str = "127.0.0.1:8080";
+/// The browser origin the clients are for.
+pub const ORIGIN: &str = "https://waos.computer";
+/// The git host the config allows.
+pub const GIT_HOST: &str = "github.com";
+/// Client names, one per service.
+pub const GIT_CLIENT: &str = "waos-git";
+pub const OPENROUTER_CLIENT: &str = "waos-openrouter";
+
+/// What to set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Services {
+    pub git: bool,
+    pub openrouter: bool,
+}
+
+/// A config ready to write, and what to print once it is written.
+pub struct Plan {
+    /// The config file's text, holding token hashes only.
+    pub config: String,
+    /// The message for stdout, holding each token once.
+    pub message: String,
+}
+
+/// Build the config and the message for `services`, with new tokens. `config_path` must
+/// be absolute: the key file is named next to it. `explicit_path` says whether the user
+/// gave `--config`, so the message can say how to start valet.
+pub fn plan(services: Services, config_path: &Path, explicit_path: bool) -> Plan {
+    let git_token = services.git.then(token::generate);
+    let openrouter_token = services.openrouter.then(token::generate);
+    let key_file = config_path.with_file_name("openrouter.key");
+    let config = render(git_token.as_deref(), openrouter_token.as_deref(), &key_file);
+    let message = message(
+        config_path,
+        explicit_path,
+        git_token.as_deref(),
+        openrouter_token.as_deref(),
+        &key_file,
+    );
+    Plan { config, message }
+}
+
+/// Validate `plan.config`, then create the directory (`0700`) and the file (`0600`).
+/// An existing file is an error and stays untouched.
+pub fn write(path: &Path, plan: &Plan) -> Result<(), String> {
+    let mut parsed = crate::config::parse(&plan.config)
+        .map_err(|e| format!("valet init built an invalid config (a bug): {e}"))?;
+    parsed
+        .validate()
+        .map_err(|e| format!("valet init built an invalid config (a bug): {e}"))?;
+
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "{} already exists; valet init never changes a config. \
+                 Edit it, or move it away and run valet init again",
+                path.display()
+            )
+        } else {
+            format!("cannot create {}: {e}", path.display())
+        }
+    })?;
+    if let Err(e) = file
+        .write_all(plan.config.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
+        // The file is ours, made a moment ago: do not leave half a config behind.
+        let _ = std::fs::remove_file(path);
+        return Err(format!("cannot write {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn toml_string(s: &str) -> String {
+    toml::Value::String(s.to_owned()).to_string()
+}
+
+fn render(git_token: Option<&str>, openrouter_token: Option<&str>, key_file: &Path) -> String {
+    let mut c = String::new();
+    c.push_str(
+        "# Written by `valet init`. valet reads it at start, and again on SIGHUP\n\
+         # (kill -HUP <pid>). Unknown keys are an error.\n\n",
+    );
+    c.push_str(&format!(
+        "[[listen]]\naddress = \"{ADDRESS}\"\nhosts = [\"{ADDRESS}\"]          # accepted Host values\n\n"
+    ));
+    if openrouter_token.is_some() {
+        c.push_str(&format!(
+            "[upstream]\n\
+             # The OpenRouter key, in a file readable by you alone (chmod 600).\n\
+             key_file = {}\n\n",
+            toml_string(&key_file.to_string_lossy())
+        ));
+    }
+    if git_token.is_some() {
+        c.push_str(&format!(
+            "[git]\n\
+             # The hosts git may reach through valet.\n\
+             hosts = [\"{GIT_HOST}\"]\n\n"
+        ));
+    }
+    c.push_str(&format!(
+        "[cors]\n\
+         # Browser pages allowed to call valet, exactly as the browser sends Origin.\n\
+         origins = [\"{ORIGIN}\"]\n"
+    ));
+    if let Some(t) = openrouter_token {
+        c.push_str(&format!(
+            "\n[[client]]\n\
+             name = \"{OPENROUTER_CLIENT}\"\n\
+             token_sha256 = \"{}\"\n\
+             origins = [\"{ORIGIN}\"]\n\
+             models = [\"*\"]                 # narrow it: e.g. [\"anthropic/claude-haiku-*\"]\n",
+            token::sha256_hex(t)
+        ));
+    }
+    if let Some(t) = git_token {
+        c.push_str(&format!(
+            "\n[[client]]\n\
+             name = \"{GIT_CLIENT}\"\n\
+             token_sha256 = \"{}\"\n\
+             origins = [\"{ORIGIN}\"]\n\
+             # Repositories it may clone and fetch: every one on {GIT_HOST}.\n\
+             git_read = [\"{GIT_HOST}/*\"]\n\
+             # Repositories it may push to, and so read: none. For example\n\
+             # git_push = [\"{GIT_HOST}/you/repo\", \"{GIT_HOST}/you/notes-*\"]\n\
+             git_push = []\n",
+            token::sha256_hex(t)
+        ));
+    }
+    c
+}
+
+/// Quote `s` for a POSIX shell, unless it needs none.
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%".contains(&b))
+    {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+fn message(
+    config_path: &Path,
+    explicit_path: bool,
+    git_token: Option<&str>,
+    openrouter_token: Option<&str>,
+    key_file: &Path,
+) -> String {
+    let services = match (git_token.is_some(), openrouter_token.is_some()) {
+        (true, true) => "OpenRouter and git",
+        (true, false) => "git",
+        _ => "OpenRouter",
+    };
+    let mut m = format!(
+        "Wrote {} for {services}, for {ORIGIN}.\n\
+         Each token below is shown only this once; valet stores only its hash.\n",
+        config_path.display()
+    );
+    let valet = format!("http://{ADDRESS}");
+    if let Some(t) = openrouter_token {
+        m.push_str(&format!(
+            "\nOpenRouter: in waos, use this token as the API key, with the base URL {valet}/v1:\n\n    \
+             {t}\n\n\
+             valet does not start until the OpenRouter key is in {key}, readable by you alone:\n\n    \
+             printf %s 'sk-or-v1-…' > {q}\n    \
+             chmod 600 {q}\n",
+            key = key_file.display(),
+            q = shell_quote(&key_file.to_string_lossy()),
+        ));
+    }
+    if let Some(t) = git_token {
+        m.push_str(&format!(
+            "\ngit: in waos, run these; the second line holds the token:\n\n    \
+             git config --global url.{valet}/git/{GIT_HOST}/.insteadOf https://{GIT_HOST}/\n    \
+             git config --global http.{valet}/.extraHeader \"X-Valet-Token: {t}\"\n    \
+             git config --global credential.{valet}/git/{GIT_HOST}.helper \"store --file=$HOME/.git-credentials-{GIT_HOST}\"\n\n\
+             The last file holds your {GIT_HOST} login in plain text, readable by every program\n\
+             in waos. It is needed only for private repositories and pushes.\n\n\
+             The client {GIT_CLIENT:?} may read every repository on {GIT_HOST} and push to none.\n\
+             To change that, edit git_read and git_push in the config, then restart valet\n\
+             or send it SIGHUP.\n"
+        ));
+    }
+    let start = if explicit_path {
+        format!(
+            "valet --config {}",
+            shell_quote(&config_path.to_string_lossy())
+        )
+    } else {
+        "valet".to_owned()
+    };
+    m.push_str(&format!("\nThen start valet:\n\n    {start}\n"));
+    m
+}
+
+/// The absolute form of `path`, against the current directory, without touching the
+/// file system otherwise.
+pub fn absolute(path: PathBuf) -> Result<PathBuf, String> {
+    std::path::absolute(&path).map_err(|e| format!("cannot resolve {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(services: Services) -> (Plan, crate::config::Config) {
+        let p = plan(
+            services,
+            Path::new("/home/u/.config/valet/valet.toml"),
+            false,
+        );
+        let mut c = crate::config::parse(&p.config).expect(&p.config);
+        c.validate().expect(&p.config);
+        (p, c)
+    }
+
+    #[test]
+    fn git_only() {
+        let (_, c) = load(Services {
+            git: true,
+            openrouter: false,
+        });
+        assert!(c.upstream.is_none());
+        assert_eq!(c.git.unwrap().hosts, ["github.com"]);
+        assert_eq!(c.client.len(), 1);
+        assert_eq!(c.client[0].name, GIT_CLIENT);
+        assert_eq!(c.client[0].git_read, ["github.com/*"]);
+        assert!(c.client[0].git_push.is_empty());
+        assert!(c.client[0].models.is_none());
+        assert_eq!(c.client[0].origins, [ORIGIN]);
+        assert_eq!(c.cors.origins, [ORIGIN]);
+    }
+
+    #[test]
+    fn openrouter_only() {
+        let (_, c) = load(Services {
+            git: false,
+            openrouter: true,
+        });
+        assert!(c.git.is_none());
+        assert_eq!(
+            c.upstream.unwrap().key_file.unwrap(),
+            Path::new("/home/u/.config/valet/openrouter.key")
+        );
+        assert_eq!(c.client.len(), 1);
+        assert_eq!(c.client[0].name, OPENROUTER_CLIENT);
+        assert_eq!(c.client[0].model_patterns(), ["*"]);
+        assert!(!c.client[0].has_git_rights());
+    }
+
+    #[test]
+    fn both() {
+        let (_, c) = load(Services {
+            git: true,
+            openrouter: true,
+        });
+        assert!(c.git.is_some() && c.upstream.is_some());
+        let names: Vec<_> = c.client.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, [OPENROUTER_CLIENT, GIT_CLIENT]);
+    }
+
+    #[test]
+    fn a_key_file_path_with_quotes_is_written_safely() {
+        let p = plan(
+            Services {
+                git: false,
+                openrouter: true,
+            },
+            Path::new("/tmp/it's \"odd\"/valet.toml"),
+            true,
+        );
+        let c = crate::config::parse(&p.config).expect(&p.config);
+        assert_eq!(
+            c.upstream.unwrap().key_file.unwrap(),
+            Path::new("/tmp/it's \"odd\"/openrouter.key")
+        );
+        assert!(p.message.contains(r"'/tmp/it'\''s "), "{}", p.message);
+    }
+
+    #[test]
+    fn shell_quote_leaves_plain_paths_alone() {
+        assert_eq!(shell_quote("/a/b-c_d.toml"), "/a/b-c_d.toml");
+        assert_eq!(shell_quote("/a b"), "'/a b'");
+        assert_eq!(shell_quote("$x"), "'$x'");
+    }
+}

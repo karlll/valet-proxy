@@ -624,3 +624,250 @@ async fn sighup_with_a_listen_change_warns_and_keeps_the_listener() {
     assert_eq!(v.status(common::TOKEN).await, 200, "{log}");
     assert_eq!(v.status(common::BROWSER_TOKEN).await, 401, "{log}");
 }
+
+/// A fresh directory to serve as `HOME` for one `valet init` test.
+fn init_home(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("valet-init-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Every `valet_` + 64 hex token in `text`, in order, repeats included.
+fn tokens_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("valet_") {
+        let candidate = &rest[i..];
+        let hex: String = candidate[6..]
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if hex.len() == 64 {
+            found.push(format!("valet_{hex}"));
+        }
+        rest = &rest[i + 6..];
+    }
+    found
+}
+
+/// Every file under `dir`, with its bytes.
+fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files_under(&path));
+        } else {
+            out.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// F27, D50: each service, and both, give a config that loads, private to its owner;
+/// each token is printed once and stored nowhere.
+#[cfg(unix)]
+#[test]
+fn init_writes_a_config_that_loads() {
+    for (tag, flags, clients) in [
+        ("git", &["--git"][..], &["waos-git"][..]),
+        ("or", &["--openrouter"], &["waos-openrouter"]),
+        (
+            "both",
+            &["--openrouter", "--git"],
+            &["waos-openrouter", "waos-git"],
+        ),
+    ] {
+        let home = init_home(tag);
+        let out = valet()
+            .arg("init")
+            .args(flags)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{tag}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let dir = home.join(".config/valet");
+        let path = dir.join("valet.toml");
+        assert_eq!(mode(&dir), 0o700, "{tag}");
+        assert_eq!(mode(&path), 0o600, "{tag}");
+        let c = config::load(&path).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let names: Vec<_> = c.client.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, clients, "{tag}");
+        assert_eq!(
+            c.upstream.is_some(),
+            flags.contains(&"--openrouter"),
+            "{tag}"
+        );
+        assert_eq!(c.git.is_some(), flags.contains(&"--git"), "{tag}");
+        if let Some(u) = &c.upstream {
+            assert_eq!(u.key_file.as_deref(), Some(&*dir.join("openrouter.key")));
+            assert!(stdout.contains("chmod 600"), "{stdout}");
+        }
+
+        let tokens = tokens_in(&stdout);
+        assert_eq!(
+            tokens.len(),
+            clients.len(),
+            "{tag}: one token per client\n{stdout}"
+        );
+        for t in &tokens {
+            assert_eq!(stdout.matches(t.as_str()).count(), 1, "{tag}: printed once");
+            assert!(
+                c.client
+                    .iter()
+                    .any(|c| c.token_sha256 == token::sha256_hex(t)),
+                "{tag}: {t} belongs to no client"
+            );
+            for (file, bytes) in files_under(&home) {
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(t.as_str()),
+                    "{tag}: the token is in {}",
+                    file.display()
+                );
+            }
+        }
+        if c.git.is_some() {
+            assert!(
+                stdout.contains("http.http://127.0.0.1:8080/.extraHeader \"X-Valet-Token: valet_"),
+                "{stdout}"
+            );
+        }
+        std::fs::remove_dir_all(&home).ok();
+    }
+}
+
+/// `--config` names the file; the key file is named next to it, as an absolute path.
+#[test]
+fn init_writes_where_config_says() {
+    let home = init_home("path");
+    let out = valet()
+        .args(["init", "--openrouter", "--config", "a/b/v.toml"])
+        .current_dir(&home)
+        .env("HOME", "/nonexistent-home-for-valet-test")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let path = home.canonicalize().unwrap().join("a/b/v.toml");
+    let c = config::load(&path).unwrap();
+    let key_file = c.upstream.unwrap().key_file.unwrap();
+    assert!(key_file.is_absolute(), "{}", key_file.display());
+    assert_eq!(key_file.file_name().unwrap(), "openrouter.key");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("valet --config /"), "{stdout}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn init_without_a_service_exits_1_naming_the_flags() {
+    for args in [&["init"][..], &["init", "--config", "/tmp/x.toml"]] {
+        let out = valet().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--git") && stderr.contains("--openrouter"),
+            "{stderr}"
+        );
+    }
+    let out = valet().args(["init", "--bogus"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+/// D23, D50: an existing config is never changed, and no token is printed for it.
+#[test]
+fn init_leaves_an_existing_file_as_it_was() {
+    let home = init_home("exists");
+    let dir = home.join(".config/valet");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("valet.toml");
+    let before = b"# mine\n[[listen]]\nnot even valid \xff\n".to_vec();
+    std::fs::write(&path, &before).unwrap();
+    for flags in [
+        &["--git"][..],
+        &["--openrouter"],
+        &["--git", "--openrouter"],
+    ] {
+        let out = valet()
+            .arg("init")
+            .args(flags)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{flags:?}");
+        assert!(out.stdout.is_empty(), "{flags:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("already exists"), "{stderr}");
+        assert!(stderr.contains(&*path.to_string_lossy()), "{stderr}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{flags:?}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no other file");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// Without a config, plain `valet` says how to make one.
+#[test]
+fn no_config_points_at_init() {
+    let home = init_home("none");
+    let out = valet().env("HOME", &home).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("valet.toml"), "{stderr}");
+    assert!(stderr.contains("valet init"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// After `valet init --git`, plain `valet` starts. The written address is moved to a
+/// free port first, so the test does not depend on 8080 being free; nothing else changes.
+#[test]
+fn plain_valet_starts_after_init_git() {
+    use std::io::{BufRead, BufReader};
+    let home = init_home("start");
+    let out = valet()
+        .args(["init", "--git"])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let path = home.join(".config/valet/valet.toml");
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("127.0.0.1:8080").count(), 2, "{text}");
+    std::fs::write(&path, text.replace("127.0.0.1:8080", &addr.to_string())).unwrap();
+
+    let mut child = valet()
+        .env("HOME", &home)
+        .env_remove("OPENROUTER_API_KEY")
+        .env("RUST_LOG", "info")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let read = BufReader::new(child.stderr.take().unwrap()).read_line(&mut line);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&home).ok();
+    read.unwrap();
+    assert!(line.contains("valet listening"), "{line}");
+    assert!(line.contains(r#"services="git""#), "{line}");
+}

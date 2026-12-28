@@ -12,6 +12,7 @@ pub mod cors;
 pub mod drain;
 pub mod error;
 pub mod git;
+pub mod init;
 pub mod key;
 pub mod pipeline;
 pub mod policy;

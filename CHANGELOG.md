@@ -19,6 +19,12 @@ the version covers.
   another host is refused.
 - The access log has a `git` field: `read` or `push` for a git request, `-` for every
   other request, in text and JSON.
+- `valet init [--git] [--openrouter] [--config <path>]` writes a first config for waos,
+  for git (reading all of github.com, pushing nowhere), OpenRouter or both, and prints
+  each token once with the settings to paste. It never changes an existing file. Without
+  a config, `valet` now says to run it.
+- The `[[client]]` block from `valet token new` shows `git_read` and `git_push` as
+  comments.
 
 ## [0.2.0] - 2026-12-05
 

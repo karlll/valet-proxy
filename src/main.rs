@@ -6,13 +6,17 @@ use std::process::ExitCode;
 
 use tracing_subscriber::EnvFilter;
 use valet_proxy::config::LogFormat;
-use valet_proxy::{AppState, config, key, token};
+use valet_proxy::{AppState, config, init, key, token};
 
 const USAGE: &str = "usage: valet [--config <path>]
+       valet init [--git] [--openrouter] [--config <path>]
        valet token new <name>
 
 Commands:
   (none)            run the proxy
+  init              write a first config, for waos: --git for the git relay to
+                    github.com, --openrouter for inference, or both. Never changes an
+                    existing file; prints each token once, with the settings to paste
   token new <name>  make a proxy token for a client called <name>; prints the token
                     once and the [[client]] block to add to valet.toml
 
@@ -25,8 +29,16 @@ Options:
 enum Command {
     Help,
     Version,
-    Serve { config: Option<PathBuf> },
-    TokenNew { name: String },
+    Serve {
+        config: Option<PathBuf>,
+    },
+    TokenNew {
+        name: String,
+    },
+    Init {
+        services: init::Services,
+        config: Option<PathBuf>,
+    },
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
@@ -35,6 +47,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     while let Some(arg) = args.next() {
         if first && arg == "token" {
             return parse_token_args(args);
+        }
+        if first && arg == "init" {
+            return parse_init_args(args);
         }
         first = false;
         match arg.as_str() {
@@ -77,6 +92,51 @@ fn parse_token_args(mut args: impl Iterator<Item = String>) -> Result<Command, S
     Ok(Command::TokenNew { name })
 }
 
+fn parse_init_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut services = init::Services {
+        git: false,
+        openrouter: false,
+    };
+    let mut config = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--git" => services.git = true,
+            "--openrouter" => services.openrouter = true,
+            "--config" => {
+                let path = args.next().ok_or("--config needs a path")?;
+                config = Some(PathBuf::from(path));
+            }
+            other => {
+                if let Some(path) = other.strip_prefix("--config=") {
+                    config = Some(PathBuf::from(path));
+                } else {
+                    return Err(format!("unknown init argument {other:?}\n\n{USAGE}"));
+                }
+            }
+        }
+    }
+    if !services.git && !services.openrouter {
+        return Err(format!(
+            "init needs --git, --openrouter or both, for the services to set up\n\n{USAGE}"
+        ));
+    }
+    Ok(Command::Init { services, config })
+}
+
+/// `valet init` (F27, D50): write the file, and only then print the tokens.
+fn init_config(services: init::Services, config: Option<PathBuf>) -> Result<(), String> {
+    let explicit = config.is_some();
+    let path = match config {
+        Some(p) => init::absolute(p)?,
+        None => default_config_path()?,
+    };
+    let plan = init::plan(services, &path, explicit);
+    init::write(&path, &plan)?;
+    print!("{}", plan.message);
+    Ok(())
+}
+
 /// `valet token new <name>` (D23): everything goes to stdout, nothing to the log, and
 /// no config file is read or written.
 fn token_new(name: &str) {
@@ -110,13 +170,21 @@ async fn run() -> Result<(), String> {
             token_new(&name);
             return Ok(());
         }
+        Command::Init { services, config } => return init_config(services, config),
         Command::Serve { config } => config,
     };
     let path = match config_arg {
         Some(p) => p,
         None => default_config_path()?,
     };
-    let config = config::load(&path).map_err(|e| e.to_string())?;
+    let config = config::load(&path).map_err(|e| match &e {
+        config::ConfigError::Read { source, .. }
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            format!("{e}\nTo write a first one, run valet init (see valet --help).")
+        }
+        _ => e.to_string(),
+    })?;
     // After the config (plan choice 6): the format is in it. Errors before this point
     // go to stderr as plain text.
     init_logging(config.log.format);
