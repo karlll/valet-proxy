@@ -3,8 +3,9 @@ id: "8fce0090-e85c-430a-a140-da38ad259a43"
 number: 46
 title: "Clear startup error when the system has no CA certificates"
 createdAt: "2026-12-28T13:54:35.217803Z"
-updatedAt: "2026-12-28T13:54:35.217803Z"
-assignees: []
+updatedAt: "2026-12-28T16:35:54.361047Z"
+assignees:
+- "Claude Code"
 categories:
 - "standalone"
 - "upstream"
@@ -47,12 +48,12 @@ TLS backend initializes: reqwest::Error { kind: Builder, source: General("No CA 
 
 ## Acceptance Criteria
 
-- [ ] With no CA certificates, `valet` exits 1 with the message above and no panic, and
+- [x] With no CA certificates, `valet` exits 1 with the message above and no panic, and
       prints no `valet listening`. Hand check (no test can empty the system store):
       the Linux binary from `scripts/build-dist.sh --no-notarize` in `debian:stable-slim`.
-- [ ] With certificates, startup is as before (existing tests).
-- [ ] `CHANGELOG.md` has a line under "Fixed".
-- [ ] Standard gates pass: `cargo build`, `cargo test`,
+- [x] With certificates, startup is as before (existing tests).
+- [x] `CHANGELOG.md` has a line under "Fixed".
+- [x] Standard gates pass: `cargo build`, `cargo test`,
       `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`.
 
 ## Examples
@@ -62,3 +63,15 @@ $ docker run --rm --platform linux/amd64 -v "$PWD/linux":/v debian:stable-slim s
     'mkdir -p /root/.config/valet && cp /v/valet.toml /root/.config/valet/ && HOME=/root /v/valet'
 valet: cannot set up TLS: no CA certificates were found on this system; install them (Debian, Ubuntu: apt install ca-certificates)
 ```
+## Implementation notes
+
+- `upstream::client` and `git::connect::client` return `Result<_, String>`; the message
+  comes from `upstream::tls_setup_error`, which walks the error chain. `AppState::new`
+  returns `Result`; `main.rs` builds the state before it binds and logs `valet listening`.
+  `with_timeouts` (tests only) keeps an `expect`, as does `test_client`.
+- Tests: `upstream::tests::no_ca_certificates_names_the_fix`,
+  `another_tls_error_keeps_its_chain`, `the_clients_build_on_this_system`.
+- Hand check run in Docker (2026-12-28): the musl build in `debian:stable-slim` without
+  `ca-certificates` prints the message and exits 1 with no `valet listening`; with them it
+  starts as before.
+- Reload builds no clients (`AppState::reload` swaps the snapshot only), so it is unaffected.

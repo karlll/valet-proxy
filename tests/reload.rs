@@ -286,7 +286,7 @@ fn a_reload_cannot_add_git_to_a_valet_that_is_not_on_loopback() {
         Ok(TEST_KEY.to_owned())
     })
     .unwrap();
-    let state = valet_proxy::AppState::new(running, Some(key));
+    let state = valet_proxy::AppState::new(running, Some(key)).unwrap();
 
     let path = std::env::temp_dir().join(format!("valet-reload-git-{}.toml", std::process::id()));
     let new = config(

@@ -62,14 +62,38 @@ impl Default for Timeouts {
 
 /// The HTTP client for upstream calls: rustls, no redirects (the upstream is fixed,
 /// F6), no proxy from `HTTP(S)_PROXY` (a request carrying the key must go nowhere
-/// else), no compression (the body is passed through as sent).
-pub fn client(timeouts: &Timeouts) -> reqwest::Client {
+/// else), no compression (the body is passed through as sent). Fails, with
+/// [`tls_setup_error`]'s message, when TLS cannot be set up (#46).
+pub fn client(timeouts: &Timeouts) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(timeouts.connect)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
-        .expect("TLS backend initializes")
+        .map_err(|e| tls_setup_error(&e))
+}
+
+/// Why an HTTP client could not be built, for the startup error (#46). The only cause
+/// seen is a system without CA certificates (D50: valet uses the system's), which gets
+/// a message that names the fix; others are passed on with their whole chain.
+pub fn tls_setup_error(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut chain = Vec::new();
+    let mut next = Some(e);
+    while let Some(err) = next {
+        let text = err.to_string();
+        if !chain.contains(&text) {
+            chain.push(text);
+        }
+        next = err.source();
+    }
+    let chain = chain.join(": ");
+    if chain.contains("No CA certificates") {
+        "cannot set up TLS: no CA certificates were found on this system; install them \
+         (Debian, Ubuntu: apt install ca-certificates)"
+            .to_owned()
+    } else {
+        format!("cannot set up TLS: {chain}")
+    }
 }
 
 /// Where one of valet's routes goes upstream. The method is the route's own (`ROUTES`).
@@ -400,6 +424,57 @@ fn is_length_limit(e: &axum::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An error with a source, as reqwest reports a failed builder.
+    #[derive(Debug)]
+    struct Chain(&'static str, Option<Box<Chain>>);
+
+    impl std::fmt::Display for Chain {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Chain {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|c| c as _)
+        }
+    }
+
+    /// #46: what rustls-platform-verifier says on a system without certificates.
+    #[test]
+    fn no_ca_certificates_names_the_fix() {
+        let e = Chain(
+            "builder error",
+            Some(Box::new(Chain(
+                "No CA certificates were loaded from the system",
+                None,
+            ))),
+        );
+        assert_eq!(
+            tls_setup_error(&e),
+            "cannot set up TLS: no CA certificates were found on this system; install them \
+             (Debian, Ubuntu: apt install ca-certificates)"
+        );
+    }
+
+    #[test]
+    fn another_tls_error_keeps_its_chain() {
+        let e = Chain(
+            "builder error",
+            Some(Box::new(Chain("something else", None))),
+        );
+        assert_eq!(
+            tls_setup_error(&e),
+            "cannot set up TLS: builder error: something else"
+        );
+    }
+
+    #[test]
+    fn the_clients_build_on_this_system() {
+        client(&Timeouts::default()).unwrap();
+        crate::git::connect::client(Timeouts::default().connect).unwrap();
+    }
 
     #[test]
     fn filter_models_keeps_allowed_entries_and_other_fields_in_order() {

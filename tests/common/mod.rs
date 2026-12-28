@@ -190,6 +190,7 @@ pub async fn spawn_valet_git(
     let config = builder.build(addr);
     let key = test_key(&config, TEST_KEY);
     let state = AppState::new(config, key)
+        .unwrap()
         .with_timeouts(timeouts)
         .with_git_test_client(git_client);
     let app = valet_proxy::app(state.clone());

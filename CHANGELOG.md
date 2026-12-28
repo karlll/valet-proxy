@@ -29,6 +29,12 @@ the version covers.
   on x86-64, static, needing only the system's CA certificates. Each comes with the
   licence notices of everything compiled into it, and `SHA256SUMS`.
 
+### Fixed
+
+- On a system without CA certificates, valet stopped with a panic after logging that it
+  was listening. It now stops before listening, with a message that says to install
+  them.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

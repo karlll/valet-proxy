@@ -136,11 +136,12 @@ impl Resolve for PublicOnly {
 }
 
 /// The relay's HTTP client: the system resolver behind [`PublicOnly`], `https:` only.
-pub fn client(connect_timeout: Duration) -> reqwest::Client {
+/// Fails like [`crate::upstream::client`] when TLS cannot be set up (#46).
+pub fn client(connect_timeout: Duration) -> Result<reqwest::Client, String> {
     builder(connect_timeout, PublicOnly::new(Arc::new(System)))
         .https_only(true)
         .build()
-        .expect("TLS backend initializes")
+        .map_err(|e| crate::upstream::tls_setup_error(&e))
 }
 
 /// A client for tests: `lookup` instead of the system's, `allow` let through although

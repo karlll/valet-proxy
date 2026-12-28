@@ -110,20 +110,22 @@ pub struct Reloaded {
 
 impl AppState {
     /// `config` must have passed [`Config::validate`]. Timeouts are D24's defaults.
-    pub fn new(config: Config, key: Option<UpstreamKey>) -> Self {
+    /// Fails when the HTTP clients cannot be built, as on a system without CA
+    /// certificates (#46); `main.rs` calls it before it listens.
+    pub fn new(config: Config, key: Option<UpstreamKey>) -> Result<Self, String> {
         Self::build(Live::new(config, key), Timeouts::default())
     }
 
-    fn build(live: Live, timeouts: Timeouts) -> Self {
-        AppState(Arc::new(Inner {
-            http: upstream::client(&timeouts),
+    fn build(live: Live, timeouts: Timeouts) -> Result<Self, String> {
+        Ok(AppState(Arc::new(Inner {
+            http: upstream::client(&timeouts)?,
             limiter: Limiter::new(rates(&live.config)),
             git_limiter: Limiter::new(git_rates(&live.config)),
-            git_http: git::connect::client(timeouts.connect),
+            git_http: git::connect::client(timeouts.connect)?,
             git_scheme: git::relay::Scheme::Https,
             live: RwLock::new(Arc::new(live)),
             timeouts,
-        }))
+        })))
     }
 
     /// The same state with other timeouts (tests use short ones). Call it before the
@@ -134,7 +136,8 @@ impl AppState {
         let live = inner.live.into_inner().unwrap_or_else(|e| e.into_inner());
         let live = Arc::try_unwrap(live)
             .unwrap_or_else(|_| panic!("with_timeouts on a state that is already shared"));
-        Self::build(live, timeouts)
+        // `new` built the same clients a moment ago, so this cannot fail where that did not.
+        Self::build(live, timeouts).expect("the HTTP clients were built before")
     }
 
     /// The same state with `client` as the git relay's HTTP client, reaching hosts by

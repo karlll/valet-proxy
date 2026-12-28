@@ -192,18 +192,22 @@ async fn run() -> Result<(), String> {
     let key = key::load_optional(config.upstream.as_ref()).map_err(|e| e.to_string())?;
 
     let address = config.listen[0].address;
+    let clients = config.client.len();
+    let origins = config.cors.origins.len();
+    let services = config.services();
+    // Before listening: without CA certificates, valet stops here with a message (#46).
+    let state = AppState::new(config, key)?;
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|e| format!("cannot listen on {address}: {e}"))?;
     tracing::info!(
         %address,
         config = %path.display(),
-        clients = config.client.len(),
-        origins = config.cors.origins.len(),
-        services = config.services(),
+        clients,
+        origins,
+        services,
         "valet listening",
     );
-    let state = AppState::new(config, key);
     // Installed before serving, so a SIGHUP from now on reloads instead of ending valet.
     let reloads = spawn_reload_on_sighup(path, state.clone())?;
     let app = valet_proxy::app(state);

@@ -117,6 +117,7 @@ async fn the_real_client_is_https_only() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let err = connect::client(CONNECT)
+        .unwrap()
         .get(format!("http://localhost:{port}/"))
         .send()
         .await
@@ -129,6 +130,7 @@ async fn the_real_client_is_https_only() {
 async fn the_real_client_refuses_localhost() {
     // The system resolver answers localhost with loopback, which is dropped.
     let err = connect::client(CONNECT)
+        .unwrap()
         .get("https://localhost/")
         .send()
         .await
