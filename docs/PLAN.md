@@ -202,8 +202,10 @@ cap); the key-leak test on every listener.
 
 Does not depend on M4. Serves waos #180.
 
-**Goal.** git in waos clones from and pushes to the public git hosts through valet, each
-client within its own repositories. One valet serves inference and git.
+**Goal.** git in waos clones from the public git hosts through valet, each client within
+its own repositories. One valet serves inference and git. The relay passes pushes too, but
+pushing from waos waits for M6, which keeps the login out of waos (D52, changed
+2026-12-28).
 
 **Scope.** F20–F27, S13–S16: `[upstream]` and `[git]` each optional; the `/git/…` paths
 with their preflights; `X-Valet-Token`; `git_read` and `git_push`; the public-address
@@ -212,8 +214,8 @@ limit; `valet init`; built binaries in releases; README and the key-leak test fo
 
 **Exit criteria.**
 
-- From `https://waos.computer` in Chrome, a public repository is cloned from GitHub and a
-  commit pushed to a repository the client may push to.
+- From `https://waos.computer` in Chrome, a public repository is cloned from GitHub. (A
+  push from waos moved to M6, 2026-12-28.)
 - Automated tests, without the internet: a clone and a push pass through; refused are a
   wrong or missing token, a wrong origin, an unlisted host, a repository or right the
   client lacks, an address that is not public (directly and by DNS), a redirect to another
@@ -240,7 +242,8 @@ formats, and the key-leak test for these tokens.
 **Exit criteria.**
 
 - rig in waos pushes to an allowed repository with no GitHub token in waos, and is
-  refused on another repository that the same token could reach.
+  refused on another repository that the same token could reach. `valet init` can set
+  up such a login (taken over from M5, 2026-12-28).
 - The token appears in no response, error or log line.
 
 **Decisions needed:**

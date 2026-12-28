@@ -157,8 +157,8 @@ fn render(git_token: Option<&str>, openrouter_token: Option<&str>, key_file: &Pa
              origins = [\"{ORIGIN}\"]\n\
              # Repositories it may clone and fetch: every one on {GIT_HOST}.\n\
              git_read = [\"{GIT_HOST}/*\"]\n\
-             # Repositories it may push to, and so read: none. For example\n\
-             # git_push = [\"{GIT_HOST}/you/repo\", \"{GIT_HOST}/you/notes-*\"]\n\
+             # Repositories it may push to, and so read: none. Pushing needs a login, which\n\
+             # valet does not hold yet (see the README, \"git through valet\").\n\
              git_push = []\n",
             token::sha256_hex(t)
         ));
@@ -211,13 +211,10 @@ fn message(
         m.push_str(&format!(
             "\ngit: in waos, run these; the second line holds the token:\n\n    \
              git config --global url.{valet}/git/{GIT_HOST}/.insteadOf https://{GIT_HOST}/\n    \
-             git config --global http.{valet}/.extraHeader \"X-Valet-Token: {t}\"\n    \
-             git config --global credential.{valet}/git/{GIT_HOST}.helper \"store --file=$HOME/.git-credentials-{GIT_HOST}\"\n\n\
-             The last file holds your {GIT_HOST} login in plain text, readable by every program\n\
-             in waos. It is needed only for private repositories and pushes.\n\n\
-             The client {GIT_CLIENT:?} may read every repository on {GIT_HOST} and push to none.\n\
-             To change that, edit git_read and git_push in the config, then restart valet\n\
-             or send it SIGHUP.\n"
+             git config --global http.{valet}/.extraHeader \"X-Valet-Token: {t}\"\n\n\
+             The client {GIT_CLIENT:?} may clone and fetch every public repository on {GIT_HOST}.\n\
+             Private repositories and pushing need a {GIT_HOST} login, which valet does not hold\n\
+             yet; don't store one in waos, where every program could read it.\n"
         ));
     }
     let start = if explicit_path {
@@ -314,6 +311,31 @@ mod tests {
             Path::new("/tmp/it's \"odd\"/openrouter.key")
         );
         assert!(p.message.contains(r"'/tmp/it'\''s "), "{}", p.message);
+    }
+
+    /// D52 as changed 2026-12-28: no login is stored in the client, so no helper is printed.
+    #[test]
+    fn git_settings_have_no_credential_helper() {
+        let p = plan(
+            Services {
+                git: true,
+                openrouter: false,
+            },
+            Path::new("/home/u/.config/valet/valet.toml"),
+            false,
+        );
+        assert_eq!(
+            p.message.matches("git config --global").count(),
+            2,
+            "{}",
+            p.message
+        );
+        assert!(!p.message.contains("credential"), "{}", p.message);
+        assert!(
+            p.message.contains(".insteadOf https://github.com/"),
+            "{}",
+            p.message
+        );
     }
 
     #[test]

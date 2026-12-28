@@ -1,7 +1,8 @@
 //! M5 T7 (#42): the system's `git` through valet, against two fake hosts that run
-//! `git http-backend` (`common::git_host`). git has its own `HOME`, set up with the lines
-//! `valet init` prints: an `insteadOf` per host, the token as an extra header, and one
-//! credential helper per host (D52). No test uses the internet.
+//! `git http-backend` (`common::git_host`). git has its own `HOME`, set up as the README
+//! says: an `insteadOf` per host and the token as an extra header, which `valet init`
+//! prints, and one credential helper per host for git outside a sandbox (D52). No test
+//! uses the internet.
 //!
 //! Every test ends with [`E2e::assert_no_leaks`]: the OpenRouter key is in no git output
 //! and no request to a host, and the valet token in no request to a host.

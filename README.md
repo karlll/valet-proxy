@@ -112,14 +112,15 @@ git: in waos, run these; the second line holds the token:
 
     git config --global url.http://127.0.0.1:8080/git/github.com/.insteadOf https://github.com/
     git config --global http.http://127.0.0.1:8080/.extraHeader "X-Valet-Token: valet_9755…"
-    git config --global credential.http://127.0.0.1:8080/git/github.com.helper "store --file=$HOME/.git-credentials-github.com"
+
+The client "waos-git" may clone and fetch every public repository on github.com.
 …
 ```
 
 - The config has one client per service, `waos-openrouter` and `waos-git`, both for the
   browser origin `https://waos.computer` only. The OpenRouter client may call every model;
-  the git client may read every repository on github.com and push to none. Change that in
-  the file: [The config](#the-config) and [git through valet](#git-through-valet) say how.
+  the git client may clone every public repository on github.com and push to none (see
+  [Logins](#logins) for why). Change the rest in the file: [The config](#the-config) and [git through valet](#git-through-valet) say how.
 - Keep the printed lines until you have pasted them: valet stores only the tokens'
   hashes, and can't show a token again.
 - The file is readable by you alone, and its directory too. `valet init` never changes an
@@ -467,46 +468,51 @@ to every branch the login allows. Keep `git_push` to single repositories where y
 
 ### Point git at valet
 
-In waos, or wherever the client's git runs, three settings per valet; `valet init`
-prints them with the token filled in:
+In waos, or wherever the client's git runs, two settings per valet; `valet init` prints
+them with the token filled in:
 
 ```sh
 git config --global url.http://127.0.0.1:8080/git/github.com/.insteadOf https://github.com/
 git config --global http.http://127.0.0.1:8080/.extraHeader "X-Valet-Token: valet_…"
-git config --global credential.http://127.0.0.1:8080/git/github.com.helper "store --file=$HOME/.git-credentials-github.com"
 ```
 
 1. `insteadOf` sends every `https://github.com/…` URL to valet, as
    `http://127.0.0.1:8080/git/github.com/…`. You keep using GitHub's URLs:
-   `git clone https://github.com/you/scratch`.
+   `git clone https://github.com/you/repo`.
 2. `extraHeader` adds the valet token to every request to valet. The token is in a
    header and not in the URL, so it doesn't show in `git remote -v`, in git's messages or
    in valet's log.
-3. The credential helper stores your login for that host, in its own file (next section).
 
-For each further host, repeat the first and third line with its name. For a host with a
-port, write the `:` before the port as `%3A` in the credential line only, since git
-percent-encodes the path when it matches it:
-`credential.http://127.0.0.1:8080/git/git.example.com%3A8443.helper`.
+For each further host, repeat the first line with its name.
 
 ### Logins
 
-valet passes git's login through to the host; it doesn't hold one itself yet. Public
-repositories need none. For a private repository, or to push, git asks for a user name
-and password: give the host's user name and an access token. On GitHub, use a
-fine-grained token limited to the repositories you mean, with "Contents: Read and write"
-to push.
+Public repositories need no login, so cloning and fetching them works with nothing
+secret in the client but the valet token. Private repositories and pushing need the
+host's login, and **valet doesn't hold one yet**: it passes on whatever login git sends.
 
-**One credential helper per host, and no general `credential.helper`.** git tells logins
-apart by scheme, host and port, and through valet every host has the same ones,
-`http://127.0.0.1:8080`. With a general helper, git would send your GitHub login to
-every other host behind valet. The settings above give each host its own helper and file,
-by the URL prefix `…/git/<host>`.
+**In a sandbox such as waos, don't store a host login.** git would keep it in a file every
+program there can read, and an agent that reads it can use it directly, without valet
+and its rights, for example through the host's API. A push without the right is still
+refused by valet before the host asks for a login, so the rights hold as long as no login
+is stored. Logins held by valet, which the client never sees, are planned.
 
-- The helper's file holds the token in plain text. In waos, every program can read it,
-  and an agent that reads it can use it directly, without valet and its rights. Give such
-  tokens as little as works, and revoke them at the host when you are done.
-- valet never logs a login, the `X-Valet-Token` header, a request's query or its body.
+**Outside a sandbox**, for git on your own machine, you can give git a login per host:
+
+```sh
+git config --global credential.http://127.0.0.1:8080/git/github.com.helper "store --file=$HOME/.git-credentials-github.com"
+```
+
+git then asks once for a user name and password: give the host's user name and an
+access token, on GitHub a fine-grained one limited to the repositories you mean, with
+"Contents: Read and write" to push. Use one helper per host and no general
+`credential.helper`: git tells logins apart by scheme, host and port, and through valet
+every host has the same ones, `http://127.0.0.1:8080`, so with a general helper git would
+send your GitHub login to every other host behind valet. For a host with a port, write
+the `:` before the port as `%3A` in this line, since git percent-encodes the path when it
+matches it: `credential.http://127.0.0.1:8080/git/git.example.com%3A8443.helper`.
+
+valet never logs a login, the `X-Valet-Token` header, a request's query or its body.
 
 ### What it doesn't do
 
@@ -518,8 +524,8 @@ by the URL prefix `…/git/<host>`.
 - **No redirect to another host.** A repository moved within its host is followed; one
   that now lives on another host is refused with the new host's name, so you can use that
   URL instead.
-- **No login of its own yet.** The login comes from the client's git, so the client holds
-  it.
+- **No login of its own yet.** A login comes from the client's git, so the client holds
+  it; in a sandbox, that means no private repositories and no pushing for now.
 
 ### Time limits
 
@@ -685,7 +691,7 @@ git prints valet's reason after `remote: valet:`:
 | `too many git requests; try again in <n> s` | The client used up its `git_requests_per_minute` |
 | `<host> redirects to another host, <other>; use that URL instead` | The repository moved to another host; clone it from there (the host must be listed) |
 | `cannot reach <host>` (502), or `<host> did not answer in time` (504) | The host is down or unreachable, or nothing moved for 120 s |
-| `Authentication failed` or a login prompt, without `valet:` | The host itself refused the login: a wrong or expired access token, or one without access to this repository. Correct it in the helper's file, `~/.git-credentials-<host>` |
+| A login prompt, or `Authentication failed`, without `valet:` | The repository is private, or the client may push: the host wants a login, which valet doesn't hold yet (see [Logins](#logins)). With a helper outside a sandbox, the stored token is wrong, expired or without access; correct it in `~/.git-credentials-<host>` |
 | A browser page's git gets a network error, nothing in valet's log | As for models: Chrome's loopback permission, or the page's origin isn't in `[cors].origins` |
 
 ## Versions

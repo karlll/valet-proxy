@@ -18,13 +18,15 @@ the version covers.
   is answered with a redirect to its new valet URL, which git follows; a redirect to
   another host is refused. Git requests have their own rate limit per client,
   `git_requests_per_minute` (default 300). The README's "git through valet" says how to
-  set it up, with one credential helper per host.
+  set it up; private repositories and pushing from a sandbox wait for logins held by
+  valet.
 - The access log has a `git` field: `read` or `push` for a git request, `-` for every
   other request, in text and JSON.
 - `valet init [--git] [--openrouter] [--config <path>]` writes a first config for waos,
-  for git (reading all of github.com, pushing nowhere), OpenRouter or both, and prints
-  each token once with the settings to paste. It never changes an existing file. Without
-  a config, `valet` now says to run it.
+  for git (cloning public repositories on github.com, pushing nowhere), OpenRouter or
+  both, and prints each token once with the settings to paste. It sets up no git login,
+  since one stored in waos could be read by every program there. It never changes an
+  existing file. Without a config, `valet` now says to run it.
 - The `[[client]]` block from `valet token new` shows `git_read` and `git_push` as
   comments.
 - Releases carry built binaries: macOS on Apple silicon, signed and notarised, and Linux
