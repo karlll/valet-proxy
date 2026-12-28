@@ -198,7 +198,7 @@ cap); the key-leak test on every listener.
 - Unix socket mode `0600` by default; a stale socket is removed only if nothing answers.
 - TLS key file must be `0600`; a new certificate needs a restart.
 
-## M5: the git relay
+## M5: the git relay — done 2026-12-28
 
 Does not depend on M4. Serves waos #180.
 

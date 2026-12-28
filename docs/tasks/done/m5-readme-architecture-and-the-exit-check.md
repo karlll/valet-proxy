@@ -3,7 +3,7 @@ id: "7af88c08-e3e9-4e84-ad1d-f82fb427d778"
 number: 45
 title: "M5: README, architecture and the exit check"
 createdAt: "2026-12-27T19:38:11.960570Z"
-updatedAt: "2026-12-28T16:46:10.494431Z"
+updatedAt: "2026-12-28T19:11:19.416033Z"
 assignees:
 - "Claude Code"
 categories:
@@ -39,11 +39,11 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 ## Acceptance Criteria
 
 - [x] Every config in the README loads in a test.
-- [ ] Karl has confirmed the exit demo.
+- [x] Karl has confirmed the exit demo.
 - [x] Standard gates pass.
 ## Implementation notes
 
 - README rewritten for models and git; `tests/readme.rs` loads every TOML block. Details in docs/plans/m5.md T10.
 - Release archive names carry no version, so the README can link `releases/latest/download/…` (D40).
 - Memory check passed 2026-12-28: 228 MB pack through valet, at most 15.7 MB resident.
-- Open: the exit demo (Karl).
+- Exit demo confirmed by Karl 2026-12-28: clone from waos, push refused by valet before any login prompt, rig alongside a clone. Pushing from waos moved to M6 (D52 changed).
