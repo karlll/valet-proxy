@@ -399,7 +399,7 @@ Add this to valet.toml and restart valet (or send it SIGHUP):
 [[client]]
 name = "waos"
 token_sha256 = "…"
-models = ["*"]                 # narrow it: e.g. ["anthropic/claude-haiku-*"]
+models = ["*"]                 # needs [upstream]; narrow it: e.g. ["anthropic/claude-haiku-*"]
 # origins = ["https://…"]      # for a browser client; also in [cors].origins
 # git_read = ["github.com/you/*"]    # repositories it may clone; needs [git]
 # git_push = ["github.com/you/repo"] # repositories it may push to, and read

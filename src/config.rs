@@ -468,7 +468,8 @@ impl Config {
                 let Some(git) = &self.git else {
                     return Err(invalid(
                         format!("client[{i}].{field}"),
-                        "needs a [git] table with the hosts",
+                        "needs a [git] table with the hosts: add [git] with \
+                         hosts = [\"github.com\"] (the hosts git may reach)",
                     ));
                 };
                 for (j, p) in patterns.iter_mut().enumerate() {
@@ -485,7 +486,11 @@ impl Config {
                     if used {
                         return Err(invalid(
                             format!("client[{i}].{field}"),
-                            "needs an [upstream] table with the OpenRouter key",
+                            format!(
+                                "needs an [upstream] table with the OpenRouter key: add \
+                                 [upstream] with key_file = \"<path to the key file>\" \
+                                 (or key_env), or remove {field} for a client for git only"
+                            ),
                         ));
                     }
                 }
@@ -1330,11 +1335,26 @@ git_read = ["GitHub.com/Owner/*"]
             ("extras", "extras = [\"nitro\"]"),
         ] {
             let text = GIT.replace("git_read", &format!("{line}\ngit_read"));
-            assert_eq!(error_key(&text), format!("client[0].{field}"));
+            let err = validated(&text).unwrap_err();
+            assert_eq!(err.key, format!("client[0].{field}"));
+            // #47: the message says what to add, or what to remove.
+            assert!(
+                err.message.contains("add [upstream] with key_file = ")
+                    && err.message.contains(&format!("or remove {field} ")),
+                "{}",
+                err.message
+            );
         }
         for field in ["git_read", "git_push"] {
             let text = client_with(&format!("{field} = [\"github.com/*\"]"));
-            assert_eq!(error_key(&text), format!("client[0].{field}"));
+            let err = validated(&text).unwrap_err();
+            assert_eq!(err.key, format!("client[0].{field}"));
+            assert!(
+                err.message
+                    .contains("add [git] with hosts = [\"github.com\"]"),
+                "{}",
+                err.message
+            );
         }
     }
 

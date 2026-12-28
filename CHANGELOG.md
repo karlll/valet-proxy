@@ -35,6 +35,9 @@ the version covers.
 
 ### Fixed
 
+- A client for models in a config without `[upstream]`, or git rights without `[git]`, is
+  refused with a message that now says what to add. The `[[client]]` block from
+  `valet token new` says that `models` needs `[upstream]`.
 - On a system without CA certificates, valet stopped with a panic after logging that it
   was listening. It now stops before listening, with a message that says to install
   them.
