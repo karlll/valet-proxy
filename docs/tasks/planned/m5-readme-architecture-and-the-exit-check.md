@@ -3,7 +3,7 @@ id: "7af88c08-e3e9-4e84-ad1d-f82fb427d778"
 number: 45
 title: "M5: README, architecture and the exit check"
 createdAt: "2026-12-27T19:38:11.960570Z"
-updatedAt: "2026-12-27T19:38:11.960570Z"
+updatedAt: "2026-12-28T12:35:22.279013Z"
 assignees: []
 categories:
 - "m5"
@@ -27,6 +27,9 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 - `README.md`: valet as one proxy for models and git; installing a binary; quick start
   with `valet init`; a git section with the settings, rights, logins (D52), what it does not
   do, and its rows in "When something doesn't work"; `git_requests_per_minute`.
+  For a host with a port, the credential key has `%3A` for the `:`
+  (`credential.<valet>/git/name%3Aport.helper`); git percent-encodes the path when it
+  matches `credential.<url>` (found in #42).
 - `docs/architecture.md`: §§ 1–4 as built, *(planned)* removed for M5. `docs/PRD.md` the
   same. `CLAUDE.md`: the introduction and the constraint. `Cargo.toml`: the description.
   `CHANGELOG.md`.

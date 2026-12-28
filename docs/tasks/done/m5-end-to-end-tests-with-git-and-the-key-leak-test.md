@@ -3,8 +3,9 @@ id: "4fd6b38a-5a00-4881-bb3a-8fc08f33737f"
 number: 42
 title: "M5: End-to-end tests with git, and the key-leak test"
 createdAt: "2026-12-27T19:38:11.681803Z"
-updatedAt: "2026-12-27T19:38:11.681803Z"
-assignees: []
+updatedAt: "2026-12-28T12:35:29.393700Z"
+assignees:
+- "Claude Code"
 categories:
 - "m5"
 - "upstream"
@@ -30,11 +31,25 @@ Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D w
 
 ## Acceptance Criteria
 
-- [ ] Clone, fetch, push, a push refused for lack of rights, a clone of a moved
+- [x] Clone, fetch, push, a push refused for lack of rights, a clone of a moved
       repository, and a private repository with a login.
-- [ ] git's output contains valet's reason for a wrong token, an unlisted host and a
+- [x] git's output contains valet's reason for a wrong token, an unlisted host and a
       missing right.
-- [ ] Two hosts, a stored login for one: the other never receives it.
-- [ ] The OpenRouter key is in no git response, log line or request to a git host; the
+- [x] Two hosts, a stored login for one: the other never receives it.
+- [x] The OpenRouter key is in no git response, log line or request to a git host; the
       valet token and the git login are in no log line, and the token in no request to a host.
-- [ ] Standard gates pass.
+- [x] Standard gates pass.
+
+## Implementation notes
+
+- `tests/common/git_host.rs`: fake host over `git http-backend` (`private/` needs a login,
+  `old/` moves within the host, `away/` to another host, `silent/` never answers);
+  records every request.
+- `tests/git_e2e.rs`: six tests with the system's git, its own `HOME` set up by the
+  `valet init` lines, two hosts. The sixth is D52's contrast: one helper for all of valet
+  sends a's login to b.
+- `tests/no_key_leak.rs` `git_secrets_leak_nowhere`: 30 raw requests over every git path
+  and refusal, both log formats at trace; tokens and login carry searchable markers.
+- Finding: git percent-encodes the path when matching `credential.<url>`, so a host with
+  a port needs `credential.<valet>/git/name%3Aport.helper`. Added to #45 (README).
+- Dev-dependency `tokio` gains `process`.

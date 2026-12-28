@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -476,5 +477,315 @@ async fn the_key_leaks_nowhere() {
         "{} scenarios, {text_lines} text and {json_lines} JSON log lines, no leaks:\n{}",
         seen.len(),
         statuses.join("\n")
+    );
+}
+
+/// Git clients' tokens for [`git_secrets_leak_nowhere`], all holding one marker:
+/// `leak` (local, rights on a), `rate` (one git request a minute) and `web` (from WAOS).
+const LEAK_TOKEN: &str = "valet_LEAKTOKENMARK_git";
+const RATE_TOKEN: &str = "valet_LEAKTOKENMARK_rate";
+const WEB_TOKEN: &str = "valet_LEAKTOKENMARK_web";
+/// A wrong token, which must not be logged either.
+const WRONG_TOKEN: &str = "valet_WRONGTOKENMARK";
+/// The fake host's login.
+const GIT_LOGIN: (&str, &str) = ("alice", "LOGINMARK-pa");
+
+/// M5 T7 (#42): every git path and refusal, against a fake host running
+/// `git http-backend`. The OpenRouter key is in no git response, log line or request to
+/// the host; valet tokens and the host's login are in no log line; valet tokens in no
+/// request to the host.
+#[tokio::test(flavor = "current_thread")]
+async fn git_secrets_leak_nowhere() {
+    use common::git_host::*;
+    use std::net::IpAddr;
+
+    let logs = capture_logs_text_and_json();
+    let root = temp_dir("leak-git");
+    bare_repo(&root, "pub/r.git", "public\n");
+    bare_repo(&root, "pub/w.git", "writable\n");
+    bare_repo(&root, "private/s.git", "private\n");
+    let host = spawn_git_host(&root, GIT_LOGIN).await;
+    let a = format!("a.test:{}", host.port);
+    let dead = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("a.test:{}", l.local_addr().unwrap().port())
+    };
+
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+    let lookup = move |n: &str| match n {
+        "a.test" => Ok(vec![loopback]),
+        "private.test" => Ok(vec!["10.0.0.1".parse().unwrap()]),
+        _ => Err(std::io::Error::other("unknown")),
+    };
+    let short = Timeouts {
+        connect: Duration::from_secs(1),
+        headers: Duration::from_millis(500),
+        stream_idle: Duration::from_millis(500),
+    };
+    let http =
+        valet_proxy::git::connect::test_client(short.connect, Arc::new(lookup), vec![loopback]);
+    let sha = |t: &str| {
+        use sha2::Digest;
+        sha2::Sha256::digest(t.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let rights = format!(
+        "git_read = [\"{a}/pub/*\", \"{a}/private/*\", \"{a}/old/*\", \"{a}/away/*\", \"{a}/silent/*\", \"{dead}/*\", \"private.test/*\"]\ngit_push = [\"{a}/pub/w\"]"
+    );
+    let builder = ConfigBuilder {
+        git_hosts: vec![a.clone(), dead.clone(), "private.test".into()],
+        extra: format!(
+            r#"
+[[client]]
+name = "leak"
+token_sha256 = "{}"
+{rights}
+
+[[client]]
+name = "rate"
+token_sha256 = "{}"
+{rights}
+git_requests_per_minute = 1
+
+[[client]]
+name = "web"
+token_sha256 = "{}"
+origins = ["{WAOS}"]
+{rights}
+"#,
+            sha(LEAK_TOKEN),
+            sha(RATE_TOKEN),
+            sha(WEB_TOKEN)
+        ),
+        ..ConfigBuilder::default()
+    };
+    let v = spawn_valet_git(&builder, short, http).await;
+
+    let refs = |repo: &str, service: &str| format!("/git/{a}/{repo}/info/refs?service={service}");
+    let rpc = |repo: &str, service: &str| format!("/git/{a}/{repo}/{service}");
+    let login = basic(GIT_LOGIN.0, GIT_LOGIN.1);
+    let git = |r: Req| r.header("X-Valet-Token", LEAK_TOKEN);
+    let up = "git-upload-pack";
+    let rp = "git-receive-pack";
+    let cases: Vec<(&str, Req)> = vec![
+        ("200 info/refs", git(Req::get(&refs("pub/r.git", up)))),
+        (
+            "200 info/refs with login",
+            git(Req::get(&refs("pub/r.git", up))).header("Authorization", &login),
+        ),
+        (
+            "200 upload-pack",
+            git(Req::post(&rpc("pub/r.git", up), "0000"))
+                .header("Content-Type", "application/x-git-upload-pack-request"),
+        ),
+        (
+            "200 info/refs for push",
+            git(Req::get(&refs("pub/w.git", rp))),
+        ),
+        (
+            "200 receive-pack",
+            git(Req::post(&rpc("pub/w.git", rp), "0000"))
+                .header("Content-Type", "application/x-git-receive-pack-request"),
+        ),
+        (
+            "401 private, no login",
+            git(Req::get(&refs("private/s.git", up))),
+        ),
+        (
+            "401 private, wrong login",
+            git(Req::get(&refs("private/s.git", up)))
+                .header("Authorization", &basic(GIT_LOGIN.0, "LOGINMARK-wrong")),
+        ),
+        (
+            "200 private with login",
+            git(Req::get(&refs("private/s.git", up))).header("Authorization", &login),
+        ),
+        (
+            "301 moved within the host",
+            git(Req::get(&refs("old/pub/r.git", up))).header("Authorization", &login),
+        ),
+        (
+            "502 moved to another host",
+            git(Req::get(&refs("away/pub/r.git", up))).header("Authorization", &login),
+        ),
+        (
+            "504 host silent",
+            git(Req::get(&refs("silent/r.git", up))).header("Authorization", &login),
+        ),
+        (
+            "502 host unreachable",
+            Req::get(&format!("/git/{dead}/r.git/info/refs?service={up}"))
+                .header("X-Valet-Token", LEAK_TOKEN)
+                .header("Authorization", &login),
+        ),
+        (
+            "403 no public address",
+            Req::get(&format!("/git/private.test/r.git/info/refs?service={up}"))
+                .header("X-Valet-Token", LEAK_TOKEN)
+                .header("Authorization", &login),
+        ),
+        (
+            "204 git preflight",
+            Req::new("OPTIONS", &refs("pub/r.git", up))
+                .origin(WAOS)
+                .header("Access-Control-Request-Method", "GET")
+                .header(
+                    "Access-Control-Request-Headers",
+                    "authorization, x-valet-token",
+                ),
+        ),
+        (
+            "200 from the browser",
+            Req::get(&refs("pub/r.git", up))
+                .origin(WAOS)
+                .header("X-Valet-Token", WEB_TOKEN)
+                .header("Authorization", &login),
+        ),
+        (
+            "421 Host",
+            git(Req::get(&refs("pub/r.git", up))).header("Host", "evil.example"),
+        ),
+        (
+            "403 Origin not in [cors]",
+            git(Req::get(&refs("pub/r.git", up))).origin("https://evil.example"),
+        ),
+        (
+            "404 not git",
+            git(Req::get(&format!("/git/{a}/pub/r.git/objects/info/packs")))
+                .header("Authorization", &login),
+        ),
+        (
+            "403 wrong token",
+            Req::get(&refs("pub/r.git", up))
+                .header("X-Valet-Token", WRONG_TOKEN)
+                .header("Authorization", &login),
+        ),
+        ("403 no token", Req::get(&refs("pub/r.git", up))),
+        (
+            "403 token as Bearer",
+            Req::get(&refs("pub/r.git", up)).bearer(LEAK_TOKEN),
+        ),
+        (
+            "403 client origin, local",
+            git(Req::get(&refs("pub/r.git", up))).origin(WAOS),
+        ),
+        (
+            "403 client origin, browser",
+            Req::get(&refs("pub/r.git", up)).header("X-Valet-Token", WEB_TOKEN),
+        ),
+        (
+            "403 unlisted host",
+            Req::get(&format!("/git/c.test/r.git/info/refs?service={up}"))
+                .header("X-Valet-Token", LEAK_TOKEN)
+                .header("Authorization", &login),
+        ),
+        (
+            "403 may not read",
+            git(Req::get(&refs("secret/r.git", up))).header("Authorization", &login),
+        ),
+        (
+            "403 may not push",
+            git(Req::get(&refs("pub/r.git", rp))).header("Authorization", &login),
+        ),
+        (
+            "403 may not push, rpc",
+            git(Req::post(&rpc("pub/r.git", rp), "0000")).header("Authorization", &login),
+        ),
+        (
+            "200 rate, first",
+            Req::get(&refs("pub/r.git", up)).header("X-Valet-Token", RATE_TOKEN),
+        ),
+        (
+            "429 rate, second",
+            Req::get(&refs("pub/r.git", up))
+                .header("X-Valet-Token", RATE_TOKEN)
+                .header("Authorization", &login),
+        ),
+        // The OpenRouter token header on a git path, and the git one on /v1.
+        (
+            "401 git token on /v1",
+            Req::post(CHAT, BODY).header("X-Valet-Token", LEAK_TOKEN),
+        ),
+    ];
+    let mut seen: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (name, req) in cases {
+        seen.push((name, v.send(req).await.raw));
+    }
+
+    for (name, raw) in &seen {
+        let text = String::from_utf8_lossy(raw);
+        let status = text.lines().next().unwrap_or("");
+        let code = name.split(' ').next().unwrap();
+        assert_eq!(
+            status.split(' ').nth(1),
+            Some(code),
+            "{name}: got {status}\n{text}"
+        );
+        assert!(!leaks(raw), "{name} leaks the key:\n{text}");
+        assert!(!text.contains("TOKENMARK"), "{name} has a token:\n{text}");
+        assert!(
+            !text.contains("LOGINMARK") && !text.contains(&login[6..]),
+            "{name} has the login:\n{text}"
+        );
+    }
+    let moved =
+        String::from_utf8_lossy(&seen.iter().find(|(n, _)| n.starts_with("301")).unwrap().1)
+            .into_owned();
+    assert!(
+        moved.to_ascii_lowercase().contains(&format!(
+            "location: http://{}/git/{a}/pub/r.git/info/refs",
+            v.addr
+        )),
+        "{moved}"
+    );
+
+    // The host got what valet passed on, the login included, but no valet token and no key.
+    let received = host.requests();
+    assert!(received.len() >= 10, "{}", received.len());
+    assert!(received.iter().any(|r| {
+        r.headers
+            .get("authorization")
+            .is_some_and(|l| l == login.as_str())
+    }));
+    for r in &received {
+        let text = r.text();
+        assert!(
+            !leaks(text.as_bytes()),
+            "the host received the key:\n{text}"
+        );
+        assert!(
+            !text.contains("TOKENMARK"),
+            "the host received a valet token:\n{text}"
+        );
+    }
+
+    let log = logs.text();
+    let json_lines = log
+        .lines()
+        .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+        .count();
+    let text_lines = log.lines().count() - json_lines;
+    assert!(
+        json_lines > 30 && text_lines > 30,
+        "logs were not captured at trace level in both formats ({text_lines} text, {json_lines} JSON):\n{log}"
+    );
+    assert!(log.contains("git"), "{log}");
+    for line in log.lines() {
+        assert!(!leaks(line.as_bytes()), "log line leaks the key: {line}");
+        assert!(
+            !line.contains("TOKENMARK"),
+            "log line has a valet token: {line}"
+        );
+        assert!(
+            !line.contains("LOGINMARK") && !line.contains(&login[6..]),
+            "log line has the git login: {line}"
+        );
+    }
+    std::fs::remove_dir_all(&root).ok();
+    println!(
+        "{} git scenarios, {text_lines} text and {json_lines} JSON log lines, no leaks",
+        seen.len()
     );
 }
