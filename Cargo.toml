@@ -1,6 +1,6 @@
 [package]
 name = "valet-proxy"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A local proxy that lets agents call OpenRouter without holding the key, and use git from a browser tab"
 rust-version = "1.85"

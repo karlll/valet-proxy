@@ -7,6 +7,8 @@ the version covers.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Added
 
 - `docs/openapi.json`: an OpenAPI 3.1 description of valet's three endpoints, its
@@ -72,5 +74,6 @@ the version covers.
   never repeated in the error.
 - `valet --version` (`-V`).
 
-[Unreleased]: https://github.com/karlll/valet-proxy/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/karlll/valet-proxy/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/karlll/valet-proxy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/karlll/valet-proxy/tree/v0.2.0
