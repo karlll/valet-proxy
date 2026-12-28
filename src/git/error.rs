@@ -108,11 +108,44 @@ impl GitError {
         Self::new(StatusCode::BAD_GATEWAY, format!("cannot reach {host}"))
     }
 
-    /// 502: the host answered with a redirect, which is not followed yet (#41).
-    pub fn redirect_not_followed(host: &str) -> GitError {
+    /// 502: the host redirects to another host or port (S14). `other` is the target's
+    /// host, never its path or query.
+    pub fn redirect_elsewhere(host: &str, other: &str) -> GitError {
         Self::new(
             StatusCode::BAD_GATEWAY,
-            format!("{host} answered with a redirect, which valet does not follow"),
+            format!("{host} redirects to another host, {other}; use that URL instead"),
+        )
+    }
+
+    /// 502: the host redirects to its own name and port by another scheme (S14).
+    pub fn redirect_scheme(host: &str, scheme: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!("{host} redirects to {scheme}:, which valet does not use"),
+        )
+    }
+
+    /// 502: the host redirects a `POST`, which git does not follow (S14).
+    pub fn redirect_post(host: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!("{host} redirects a POST; valet passes on moves of info/refs only"),
+        )
+    }
+
+    /// 502: the target is on the host, but not `info/refs` for the same service (S14).
+    pub fn redirect_not_git(host: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!("{host} redirects to a URL that is not this git request's"),
+        )
+    }
+
+    /// 502: a 3xx that is not a move, or one without a usable `Location` (S14).
+    pub fn redirect_unusable(host: &str) -> GitError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            format!("{host} answered with a redirect valet cannot pass on"),
         )
     }
 

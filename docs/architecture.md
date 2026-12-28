@@ -133,11 +133,16 @@ on as it arrives, with its length when it has one. A watchdog beside the send cu
 request when no piece of the body has gone on for `stream_idle`, whichever side stalls,
 and once the body is sent, when no response headers come within `headers`. Both are
 504. The answer streams back through the same idle limit as inference. `NotPublic` in the
-send error is 403; any other failure is 502. A 3xx is 502 until redirects are rewritten.
+send error is 403; any other failure is 502.
 
-A `git-receive-pack` request needs the push right, already at `info/refs`. A redirect
-within the host is rewritten to a `/git/…` URL for the client to follow; one to another
-host is 502, and the message names the target host (S14).
+A `git-receive-pack` request needs the push right, already at `info/refs`. valet follows
+no redirect itself (S14); `relay::redirect` decides what the client gets. A 301, 302, 303,
+307 or 308 of a `GET` whose `Location`, resolved against the host's URL, has the same
+host, scheme and port and parses as `info/refs` for the same service goes back with the
+same status, an empty body and `Location: http://<the request's Host>/git/<host>/<path>?<query>`.
+git follows it, and the new request passes every check again, the rights included. Any
+other redirect is 502. The message names the host, and the target host when that is
+another, but never the target's path or query.
 
 The relay is its own module with its own `reqwest::Client`. It is not given
 `Live::key`, so the OpenRouter key cannot reach a host that a client picked (S15).

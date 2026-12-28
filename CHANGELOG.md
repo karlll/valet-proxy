@@ -14,8 +14,9 @@ the version covers.
 - A git relay: with a `[git]` table listing hosts, and `git_read` or `git_push` on a
   client, git clones from and pushes to those hosts through
   `/git/<host>/<repository>`, with the token in `X-Valet-Token`. valet connects only to
-  public addresses, passes only git's headers, and streams both ways. A redirect is not
-  followed yet.
+  public addresses, passes only git's headers, and streams both ways. A repository moved within its host
+  is answered with a redirect to its new valet URL, which git follows; a redirect to
+  another host is refused.
 - The access log has a `git` field: `read` or `push` for a git request, `-` for every
   other request, in text and JSON.
 

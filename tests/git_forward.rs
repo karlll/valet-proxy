@@ -60,7 +60,7 @@ impl Drop for OnDrop {
 /// `echo` reads the body and answers 200 with extra headers that must not pass back;
 /// `auth` answers 401 with `WWW-Authenticate`; `big` streams 256 MiB; `sink` never reads
 /// the body nor answers; `slow` streams a chunk every 100 ms forever; `stall` sends one
-/// chunk and then nothing; `silent` never sends headers; `redirect` answers 302.
+/// chunk and then nothing; `silent` never sends headers. Redirects are in `git_redirect.rs`.
 async fn spawn_host() -> FakeHost {
     let seen = Arc::new(Seen::default());
     let state = seen.clone();
@@ -141,13 +141,6 @@ async fn spawn_host() -> FakeHost {
                     record(None);
                     std::future::pending::<()>().await;
                     unreachable!()
-                }
-                "redirect" => {
-                    record(None);
-                    resp.status(302)
-                        .header("location", "https://elsewhere.example/x")
-                        .body(Body::empty())
-                        .unwrap()
                 }
                 _ => resp.status(404).body(Body::empty()).unwrap(),
             }
@@ -561,12 +554,4 @@ async fn a_body_slower_than_the_header_limit_is_not_cut() {
     assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     // Streamed back, so chunked.
     assert!(out.contains("\r\nread 1000\r\n"), "{out}");
-}
-
-#[tokio::test]
-async fn a_redirect_is_502_for_now() {
-    let s = setup(SHORT).await;
-    let r = s.v.send(git(Req::get(&refs(&s.name, "redirect")))).await;
-    assert_eq!(r.status, 502, "{}", r.text());
-    assert!(r.header("location").is_none());
 }

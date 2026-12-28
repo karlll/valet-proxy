@@ -145,6 +145,7 @@ pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str)
         &parts.method,
         &parts.headers,
         body,
+        host,
     )
     .await;
     with_client(resp)
