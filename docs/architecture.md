@@ -1,6 +1,6 @@
 # valet-proxy: architecture and decisions
 
-*Covers: M3. Last updated: 2026-12-05.*
+*Covers: M5. Last updated: 2026-12-28.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -8,9 +8,12 @@ win. Parts not yet built are marked *(planned)*.
 
 ## 1. Shape
 
-One async Rust process, `valet`, from the crate `valet-proxy`. It accepts OpenAI-style
-requests carrying a proxy token, checks them, swaps the token for the OpenRouter key and
-streams the upstream response back unchanged. No database; one TOML config file.
+One async Rust process, `valet`, from the crate `valet-proxy`, with two services, each
+on or off in the config (D41). Inference: it accepts OpenAI-style requests carrying a
+proxy token, checks them, swaps the token for the OpenRouter key and streams the upstream
+response back unchanged (§ 2). git: it relays git's smart HTTP requests under `/git/` to
+the listed hosts, after checking the client's rights by repository, and streams both ways
+(§ 2b). No database; one TOML config file, which `valet init` can write (D50).
 
 ```mermaid
 flowchart LR
@@ -19,6 +22,8 @@ flowchart LR
   P -->|"Bearer OpenRouter key"| U["OpenRouter<br/>fixed base URL"]
   U -->|"byte stream, untouched"| P
   K[("Key source<br/>key_env | key_file")] --> P
+  L --> G["Git relay<br/>(§2b)"]
+  G -->|"https, public addresses"| H["Listed git hosts"]
 ```
 
 ## 2. The request pipeline
@@ -96,9 +101,9 @@ Every response to an allowed origin, errors included, carries
 valet's own error bodies (D21, `ApiError` in `src/error.rs`) end with a newline, so a shell
 prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unchanged.
 
-## 2b. The git relay *(planned, M5)*
+## 2b. The git relay
 
-*Settled 2026-12-27 (D41–D52), not built: M5 in [`PLAN.md`](PLAN.md). Tokens held by valet (D51) are M6.*
+*Built in M5 (D41–D50, D52).* Tokens held by valet (D51) are *(planned, M6)*.
 
 git reaches a host through `/git/<host>/<repository path>` (D43). Steps 1–3 and 6 of § 2
 are shared with inference, and the order stays the same:
@@ -187,8 +192,7 @@ error. These rules are enforced at load time
 (`src/config.rs`; startup fails otherwise, naming the file and the key):
 
 - `[upstream]`, `[git]` or both (D41). Without `[upstream]` valet needs no key, the `/v1`
-  paths answer 404 and their preflights 403. `[git]` and the clients' git keys are loaded
-  and checked; the paths they are for are *(planned, M5)*.
+  paths answer 404 and their preflights 403. Without `[git]`, the `/git/` paths answer 404.
 - `[git].hosts` is not empty and holds names, with a port only if it is not 443; an IP
   address in any form `url` understands is refused, since the HTTP client would connect to
   it without asking the resolver (S13). With `[git]`, `[[listen]]` is a loopback address
@@ -240,8 +244,10 @@ control remain: the process environment (`key_env`) and the bytes handed to `req
 and an idle cut included; from M2 the client-origin, model and extra 403s, the proxy's
 429, a filtered `/v1/models` and its 502 `upstream_invalid_response`; from M3 a call
 through `Host: host.docker.internal:<port>`, a reload to another key and reloads that
-fail on the key or the config) and every `trace`-level log line for it, written in both
-log formats. The config can hold a key by mistake, and error messages quote config
+fail on the key or the config; from M5 every git path and refusal, where it also checks
+that no request to a git host carries the key or the valet token, and no log line the
+token or the git login) and every `trace`-level log line for it, written in both log
+formats. The config can hold a key by mistake, and error messages quote config
 text: those messages pass through `key::redact_keys`, and a `key_env` or `key_file`
 that is itself a key is refused without being repeated (D39).
 

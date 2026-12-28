@@ -148,8 +148,10 @@ fi
 
 # --- Pack --------------------------------------------------------------------------------
 
+# No version in the names, so that releases/latest/download/<name> always works and the
+# README can link to it without naming a version (D40). The binary tells its version.
 pack() { # <platform> <binary>
-  name=valet-$tag-$1
+  name=valet-$1
   mkdir "$dist/$name"
   cp "$2" README.md LICENSE "$dist/THIRD-PARTY-NOTICES.txt" "$dist/$name/"
   COPYFILE_DISABLE=1 tar -czf "$dist/$name.tar.gz" -C "$dist" "$name"

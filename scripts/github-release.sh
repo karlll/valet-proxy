@@ -17,7 +17,7 @@ die() {
 [ $# = 1 ] || die "usage: scripts/github-release.sh <tag> < notes.md"
 tag=$1
 dist=target/dist/$tag
-files="valet-$tag-macos-arm64.tar.gz valet-$tag-linux-x86_64.tar.gz THIRD-PARTY-NOTICES.txt SHA256SUMS"
+files="valet-macos-arm64.tar.gz valet-linux-x86_64.tar.gz THIRD-PARTY-NOTICES.txt SHA256SUMS"
 
 if gh release view "$tag" > /dev/null 2>&1; then
   echo "github-release: the release $tag exists"

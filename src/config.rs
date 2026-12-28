@@ -764,29 +764,36 @@ models = ["*"]
         assert_eq!(c.log.format, LogFormat::Text);
     }
 
-    /// The config in README.md's quick start loads once its placeholders are filled in.
+    /// README.md's main config ("The config file"): the ```toml block, without its
+    /// fences, that has `[upstream]` with a `key_file`.
+    fn readme_config() -> &'static str {
+        let readme = include_str!("../README.md");
+        readme
+            .split("```toml\n")
+            .skip(1)
+            .map(|b| &b[..b.find("```").unwrap()])
+            .find(|b| b.contains("[upstream]\nkey_file"))
+            .expect("README has the config example")
+    }
+
+    /// The config in README.md's "The config file" loads once its placeholders are
+    /// filled in. `tests/readme.rs` loads every block; this checks what this one means.
     #[test]
     fn readme_example_loads() {
-        let readme = include_str!("../README.md");
-        let start = readme
-            .find("```toml\n[[listen]]")
-            .expect("README has the example")
-            + 8;
-        let end = start + readme[start..].find("```").unwrap();
-        let text = readme[start..end].replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
+        let text = readme_config().replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
         let c = validated(&text).unwrap();
         assert_eq!(c.client[0].model_patterns(), ["*"]);
         assert_eq!(c.client[0].origins, ["https://waos.computer"]);
     }
 
     /// README.md's two-client example ("What each client may do") loads in place of the
-    /// quick start's client.
+    /// main config's client.
     #[test]
     fn readme_client_example_loads() {
         let readme = include_str!("../README.md");
         let fill = |t: &str| t.replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
-        let quick = readme.find("```toml\n[[listen]]").unwrap() + 8;
-        let quick = &readme[quick..quick + readme[quick..].find("# The block").unwrap()];
+        let quick = readme_config();
+        let quick = &quick[..quick.find("# A block").unwrap()];
         let start = readme
             .find("```toml\n[[client]]\nname = \"cli\"")
             .expect("README has the client example")
@@ -817,14 +824,13 @@ models = ["*"]
         );
     }
 
-    /// README.md's Docker Desktop example loads: its `[[listen]]` in place of the quick
-    /// start's, and its client added.
+    /// README.md's Docker Desktop example loads: its `[[listen]]` in place of the main
+    /// config's, and its client added.
     #[test]
     fn readme_docker_example_loads() {
         let readme = include_str!("../README.md");
         let fill = |t: &str| t.replace("\"…\"", &format!("\"{}\"", "a".repeat(64)));
-        let quick = readme.find("```toml\n[[listen]]").unwrap() + 8;
-        let quick = &readme[quick..quick + readme[quick..].find("```").unwrap()];
+        let quick = readme_config();
         let rest = &quick[quick.find("[upstream]").unwrap()..];
         let start = readme
             .find("```toml\n[[listen]]\naddress = \"127.0.0.1:8080\"\nhosts = [\"127.0.0.1:8080\", \"host.docker.internal:8080\"]")

@@ -1,11 +1,14 @@
 # CLAUDE.md
 
-valet-proxy is a single-binary Rust proxy (crate `valet-proxy`, binary `valet`) that lets
-agents call OpenRouter through an OpenAI-compatible API without ever holding the
-OpenRouter key. Clients (local programs, agents in a browser tab such as waos, and
-sandboxes on explicitly configured listeners) hold a revocable proxy token; valet checks
-it, swaps it for the real key, and streams the upstream response back untouched. It
-listens on `127.0.0.1:8080` by default and answers CORS for configured browser origins.
+valet-proxy is a single-binary Rust proxy (crate `valet-proxy`, binary `valet`) with two
+services, each on if configured. Inference: agents call OpenRouter through an
+OpenAI-compatible API without ever holding the OpenRouter key. Clients (local programs,
+agents in a browser tab such as waos, and sandboxes on explicitly configured listeners)
+hold a revocable proxy token; valet checks it, swaps it for the real key, and streams the
+upstream response back untouched. git: valet relays git's smart HTTP under `/git/<host>/…`
+to listed public hosts, checking each client's rights by repository, so git in a browser
+tab can clone and push. It listens on `127.0.0.1:8080` by default and answers CORS for
+configured browser origins.
 
 ## Document map
 
@@ -109,9 +112,9 @@ cargo fmt --check
   method, token, client origin rule, body checks, rate limit, then upstream.
 - **Outgoing headers are an allowlist** (architecture § 3); never copy client headers.
 - **The inference upstream is fixed in config**; nothing from the request picks host,
-  scheme or port. *(planned, M5)* Only the git relay takes a host from the request, and
-  only a listed one, by `https:`, at a public address (S13, D45). Its code never has
-  access to the OpenRouter key (S15).
+  scheme or port. Only the git relay takes a host from the request, and only a listed
+  one, by `https:`, at a public address (S13, D45). Its code never has access to the
+  OpenRouter key (S15).
 - **Origins are exact strings**: never `*`, `null` or a pattern (S11).
 - **Responses are streamed untouched**; no buffering of the full response. The one
   exception is `/v1/models`, filtered per client (D32).

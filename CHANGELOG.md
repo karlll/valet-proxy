@@ -16,7 +16,9 @@ the version covers.
   `/git/<host>/<repository>`, with the token in `X-Valet-Token`. valet connects only to
   public addresses, passes only git's headers, and streams both ways. A repository moved within its host
   is answered with a redirect to its new valet URL, which git follows; a redirect to
-  another host is refused.
+  another host is refused. Git requests have their own rate limit per client,
+  `git_requests_per_minute` (default 300). The README's "git through valet" says how to
+  set it up, with one credential helper per host.
 - The access log has a `git` field: `read` or `push` for a git request, `-` for every
   other request, in text and JSON.
 - `valet init [--git] [--openrouter] [--config <path>]` writes a first config for waos,
