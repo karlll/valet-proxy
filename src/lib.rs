@@ -48,6 +48,9 @@ struct Inner {
     limiter: Limiter,
     /// The same for git requests (D49).
     git_limiter: Limiter,
+    /// The git relay's own HTTP client (D45), and the scheme it reaches hosts by.
+    git_http: reqwest::Client,
+    git_scheme: git::relay::Scheme,
 }
 
 /// Everything a reload replaces (D36). Built from a validated config and its key.
@@ -115,6 +118,8 @@ impl AppState {
             http: upstream::client(&timeouts),
             limiter: Limiter::new(rates(&live.config)),
             git_limiter: Limiter::new(git_rates(&live.config)),
+            git_http: git::connect::client(timeouts.connect),
+            git_scheme: git::relay::Scheme::Https,
             live: RwLock::new(Arc::new(live)),
             timeouts,
         }))
@@ -129,6 +134,19 @@ impl AppState {
         let live = Arc::try_unwrap(live)
             .unwrap_or_else(|_| panic!("with_timeouts on a state that is already shared"));
         Self::build(live, timeouts)
+    }
+
+    /// The same state with `client` as the git relay's HTTP client, reaching hosts by
+    /// `http:`: for tests, whose fake host is on loopback (see
+    /// `git::connect::test_client`). `main.rs` never calls this. Call it after
+    /// [`AppState::with_timeouts`] and before the state is shared.
+    #[doc(hidden)]
+    pub fn with_git_test_client(mut self, client: reqwest::Client) -> Self {
+        let inner = Arc::get_mut(&mut self.0)
+            .unwrap_or_else(|| panic!("with_git_test_client on a state that is already shared"));
+        inner.git_http = client;
+        inner.git_scheme = git::relay::Scheme::Http;
+        self
     }
 
     /// The current snapshot; requests take it once, in `pipeline::front`.
@@ -232,6 +250,11 @@ impl AppState {
     /// The per-client rate limiter for git requests (D49).
     pub fn git_limiter(&self) -> &Limiter {
         &self.0.git_limiter
+    }
+
+    /// The git relay's HTTP client and scheme; never the inference client (S15).
+    pub fn git_http(&self) -> (&reqwest::Client, git::relay::Scheme) {
+        (&self.0.git_http, self.0.git_scheme)
     }
 
     /// The shared upstream HTTP client.

@@ -9,6 +9,7 @@
 
 pub mod connect;
 pub mod error;
+pub mod relay;
 pub mod request;
 pub mod rights;
 
@@ -50,10 +51,11 @@ impl GitAccess {
 /// read here: a refused one is drained by `drain::drain_unread` (D26).
 pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str) -> Response {
     let config = &live.config;
+    let (parts, body) = req.into_parts();
 
     // 4. [git] is configured, and this is one of git's requests (D43).
     let parsed = match &config.git {
-        Some(_) => request::parse(req.method(), req.uri().path(), req.uri().query()),
+        Some(_) => request::parse(&parts.method, parts.uri.path(), parts.uri.query()),
         None => None,
     };
     let Some(r) = parsed else {
@@ -67,8 +69,8 @@ pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str)
 
     // 5. X-Valet-Token matches a client (D46). Never `Authorization`: that is the
     //    host's login, passed on to it.
-    let token = req
-        .headers()
+    let token = parts
+        .headers
         .get(X_VALET_TOKEN)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
@@ -85,7 +87,7 @@ pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str)
     };
 
     // 6. The client's origin rule (F15), as on /v1.
-    let origin = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok());
+    let origin = parts.headers.get(ORIGIN).and_then(|v| v.to_str().ok());
     let origin_ok = match origin {
         None => client.origins.is_empty(),
         Some(o) => client.origins.iter().any(|a| a == o),
@@ -132,8 +134,20 @@ pub async fn handle(state: &AppState, live: Arc<Live>, req: Request, host: &str)
         return with_client(GitError::rate_limited(retry_after_s).into_response());
     }
 
-    // 9. Forwarding comes with #40.
-    with_client(GitError::not_forwarded(r.host).into_response())
+    // 9. To the host and back, streamed (D45, D47). Not given `live`: the relay never
+    //    has the OpenRouter key in reach (S15).
+    let (http, scheme) = state.git_http();
+    let resp = relay::forward(
+        http,
+        scheme,
+        state.timeouts(),
+        &r,
+        &parts.method,
+        &parts.headers,
+        body,
+    )
+    .await;
+    with_client(resp)
 }
 
 /// Whether `path` is under `/git/`, and so answered by the git relay with its own CORS

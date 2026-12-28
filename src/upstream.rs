@@ -357,7 +357,7 @@ pub fn filter_models(body: &[u8], allowed: impl Fn(&str) -> bool) -> Result<Vec<
 /// `stream`, but each item must arrive within `idle` of the previous one. Otherwise it
 /// yields a `TimedOut` error and ends: hyper then aborts the connection, so the client
 /// sees a truncated response (plan choice 3), and the upstream stream is dropped.
-fn idle_limited<S, E>(
+pub(crate) fn idle_limited<S, E>(
     stream: S,
     idle: Duration,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>>

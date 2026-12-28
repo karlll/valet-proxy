@@ -95,11 +95,32 @@ impl GitError {
         }
     }
 
-    /// 502: the request passed every check, but forwarding is not built yet (#40).
-    pub fn not_forwarded(host: &str) -> GitError {
+    /// 403: the host's name resolved to no public address (step 9, S13, D45).
+    pub fn no_public_address(host: &str) -> GitError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            format!("{host} has no public address"),
+        )
+    }
+
+    /// 502: the host could not be reached, or failed before its answer.
+    pub fn unreachable(host: &str) -> GitError {
+        Self::new(StatusCode::BAD_GATEWAY, format!("cannot reach {host}"))
+    }
+
+    /// 502: the host answered with a redirect, which is not followed yet (#41).
+    pub fn redirect_not_followed(host: &str) -> GitError {
         Self::new(
             StatusCode::BAD_GATEWAY,
-            format!("cannot reach {host}: forwarding git requests is not built yet"),
+            format!("{host} answered with a redirect, which valet does not follow"),
+        )
+    }
+
+    /// 504: no response headers in time, or the request body made no progress (D24).
+    pub fn timeout(host: &str) -> GitError {
+        Self::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!("{host} did not answer in time"),
         )
     }
 }

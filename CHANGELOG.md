@@ -11,6 +11,11 @@ the version covers.
 
 - `docs/openapi.json`: an OpenAPI 3.1 description of valet's three endpoints, its
   error codes and rate-limit headers, for generating clients and API references.
+- A git relay: with a `[git]` table listing hosts, and `git_read` or `git_push` on a
+  client, git clones from and pushes to those hosts through
+  `/git/<host>/<repository>`, with the token in `X-Valet-Token`. valet connects only to
+  public addresses, passes only git's headers, and streams both ways. A redirect is not
+  followed yet.
 - The access log has a `git` field: `read` or `push` for a git request, `-` for every
   other request, in text and JSON.
 

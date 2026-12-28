@@ -166,13 +166,30 @@ pub async fn spawn_valet(builder: &ConfigBuilder) -> TestValet {
     spawn_valet_timeouts(builder, Timeouts::default()).await
 }
 
-/// A valet with the given upstream timeouts instead of D24's.
+/// A valet with the given upstream timeouts instead of D24's. Its git relay resolves no
+/// name, so a git request that passes the checks ends in a quick 502 and no test ever
+/// reaches a real git host.
 pub async fn spawn_valet_timeouts(builder: &ConfigBuilder, timeouts: Timeouts) -> TestValet {
+    let no_lookup: std::sync::Arc<dyn valet_proxy::git::connect::Lookup> =
+        std::sync::Arc::new(|_: &str| Err(std::io::Error::other("no name lookup in tests")));
+    let git = valet_proxy::git::connect::test_client(timeouts.connect, no_lookup, vec![]);
+    spawn_valet_git(builder, timeouts, git).await
+}
+
+/// A valet whose git relay uses `git_client` (from `git::connect::test_client`) and
+/// reaches hosts by `http:`.
+pub async fn spawn_valet_git(
+    builder: &ConfigBuilder,
+    timeouts: Timeouts,
+    git_client: reqwest::Client,
+) -> TestValet {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = builder.build(addr);
     let key = test_key(&config, TEST_KEY);
-    let state = AppState::new(config, key).with_timeouts(timeouts);
+    let state = AppState::new(config, key)
+        .with_timeouts(timeouts)
+        .with_git_test_client(git_client);
     let app = valet_proxy::app(state.clone());
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();

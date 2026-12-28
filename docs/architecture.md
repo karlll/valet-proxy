@@ -125,6 +125,16 @@ steps 4–8 in order: `git::request::parse` (step 4), `token::find_client` on
 fixed `cors::GIT_ALLOW_HEADERS`. Responses to an allowed origin get
 `cors::decorate_git`, which exposes `www-authenticate` and `retry-after`.
 
+Step 9 is `git::relay::forward` (`src/git/relay.rs`). It is given the relay's own HTTP
+client (`git::connect::client`, held in `AppState`), the timeouts and the request's
+method, headers and body, never `Live`. Only `relay::TO_HOST` goes to the host, with
+valet's `User-Agent`, and only `relay::FROM_HOST` comes back. The request body is passed
+on as it arrives, with its length when it has one. A watchdog beside the send cuts the
+request when no piece of the body has gone on for `stream_idle`, whichever side stalls,
+and once the body is sent, when no response headers come within `headers`. Both are
+504. The answer streams back through the same idle limit as inference. `NotPublic` in the
+send error is 403; any other failure is 502. A 3xx is 502 until redirects are rewritten.
+
 A `git-receive-pack` request needs the push right, already at `info/refs`. A redirect
 within the host is rewritten to a `/git/…` URL for the client to follow; one to another
 host is 502, and the message names the target host (S14).
