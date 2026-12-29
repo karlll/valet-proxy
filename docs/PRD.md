@@ -2,7 +2,7 @@
 
 Dec 3, 2026 · @Karl · v3: review decisions D1–D15 folded in (see [`architecture.md`](architecture.md) § 5); milestones moved to [`PLAN.md`](PLAN.md)
 
-*v4 (2026-12-27): git as a second service beside inference (D41–D52 in [`architecture.md`](architecture.md) § 5). Built in M5 (2026-12-28); git tokens held by valet (F28, S17) in M6.*
+*v4 (2026-12-27): git as a second service beside inference (D41–D52 in [`architecture.md`](architecture.md) § 5). Built in M5 (2026-12-28); git tokens held by valet (F28, S17) in M6 (2026-12-29).*
 
 *v2: loopback by default, browser clients (CORS), local clients; named valet-proxy.*
 

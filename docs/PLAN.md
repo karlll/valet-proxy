@@ -1,6 +1,6 @@
 # valet-proxy: milestone outline
 
-*Last updated: 2026-12-28.*
+*Last updated: 2026-12-29.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still
 needs. Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -231,7 +231,7 @@ spike (waos `docs/spikes/git.md`, "Through valet"), in Node and in Chrome: git s
 host's login to another unless each host has its own helper (D52). Detailed plan:
 [`plans/m5.md`](plans/m5.md).
 
-## M6: git tokens held by valet
+## M6: git tokens held by valet — done 2026-12-29
 
 **Goal.** A client uses git with the owner's rights, within its own limits, without ever
 having the host's token. Comes before rig gets push rights (D42).

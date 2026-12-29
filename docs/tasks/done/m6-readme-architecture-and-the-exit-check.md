@@ -3,7 +3,7 @@ id: "695c9268-1246-4fd1-8ee0-3b65fbff5d86"
 number: 54
 title: "M6: README, architecture and the exit check"
 createdAt: "2026-12-28T19:58:23.641926Z"
-updatedAt: "2026-12-29T11:34:42.271164Z"
+updatedAt: "2026-12-29T18:47:29.454331Z"
 assignees:
 - "Claude Code"
 categories:
@@ -34,6 +34,18 @@ Plan section T6 and the Test plan in `docs/plans/m6.md`. Depends on T4 (#52) and
 
 ## Acceptance Criteria
 
-- [ ] `tests/readme.rs` passes with the new config example.
-- [ ] Hand check by Karl: the demo in "Test plan".
-- [ ] Standard gates pass.
+- [x] `tests/readme.rs` passes with the new config example.
+- [x] Hand check by Karl: the demo in "Test plan".
+- [x] Standard gates pass.
+
+## Implementation notes
+
+- README: Logins rewritten (tokens held by valet first, with an example `tests/readme.rs`
+  loads; per-host helpers kept under "Outside a sandbox"), troubleshooting rows for both
+  502s, token-file errors and GitHub's 403 (#55), reload covers token files, quick start
+  mentions `--push`.
+- architecture § 2b (status line, diagram, the 403 log), § 4a's key-leak list (#52);
+  PRD F23, F28, S17 and the threat table; PLAN.md M6 done.
+- Demo by Karl on 2026-12-29: steps 1–3 as expected; step 4 got GitHub's 403 for a
+  deleted token instead of a 401, which led to #55 (D56 kept, by Karl's choice); step 5
+  skipped by Karl, covered by `tests/no_key_leak.rs`. Details in the plan's Log.

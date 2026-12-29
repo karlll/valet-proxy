@@ -104,7 +104,7 @@ prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unc
 
 ## 2b. The git relay
 
-*Built in M5 (D41–D50, D52); tokens held by valet in M6 (D51, D53–D60).*
+*Built in M5 (D41–D50, D52) and M6 (D51, D53–D60).*
 
 git reaches a host through `/git/<host>/<repository path>` (D43). Steps 1–3 and 6 of § 2
 are shared with inference, and the order stays the same:
