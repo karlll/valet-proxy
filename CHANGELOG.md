@@ -7,6 +7,8 @@ the version covers.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 
 - `[[git.credential]]` in the config: a git host's token in a `token_file` (mode
@@ -100,6 +102,7 @@ the version covers.
   never repeated in the error.
 - `valet --version` (`-V`).
 
-[Unreleased]: https://github.com/karlll/valet-proxy/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/karlll/valet-proxy/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/karlll/valet-proxy/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/karlll/valet-proxy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/karlll/valet-proxy/tree/v0.2.0
