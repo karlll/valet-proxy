@@ -3,8 +3,9 @@ id: "695c9268-1246-4fd1-8ee0-3b65fbff5d86"
 number: 54
 title: "M6: README, architecture and the exit check"
 createdAt: "2026-12-28T19:58:23.641926Z"
-updatedAt: "2026-12-28T19:58:32.803348Z"
-assignees: []
+updatedAt: "2026-12-29T11:34:42.271164Z"
+assignees:
+- "Claude Code"
 categories:
 - "m6"
 - "docs"

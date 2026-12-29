@@ -104,7 +104,7 @@ prompt after `curl` or `fetch` does not overwrite them. Upstream bodies pass unc
 
 ## 2b. The git relay
 
-*Built in M5 (D41–D50, D52).* Tokens held by valet (D51, D53–D60) are being built in M6.
+*Built in M5 (D41–D50, D52); tokens held by valet in M6 (D51, D53–D60).*
 
 git reaches a host through `/git/<host>/<repository path>` (D43). Steps 1–3 and 6 of § 2
 are shared with inference, and the order stays the same:
@@ -170,8 +170,9 @@ error text before logging it (`Login::redact`, D57).
 
 ```mermaid
 flowchart LR
-  c["git in waos"] -->|"X-Valet-Token<br/>+ the host's login"| P["Checks 1–8"]
-  P --> G["Git relay<br/>own HTTP client"]
+  c["git in waos"] -->|"X-Valet-Token"| P["Checks 1–8"]
+  P -->|"the chosen login"| G["Git relay<br/>own HTTP client"]
+  T[("Held git tokens")] --> P
   G -->|"https, public addresses"| H["Listed git hosts"]
   P --> I["Inference forwarder"]
   K[("OpenRouter key")] --> I

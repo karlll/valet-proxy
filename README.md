@@ -119,8 +119,8 @@ The client "waos-git" may clone and fetch every public repository on github.com.
 
 - The config has one client per service, `waos-openrouter` and `waos-git`, both for the
   browser origin `https://waos.computer` only. The OpenRouter client may call every model;
-  the git client may clone every public repository on github.com and push to none (see
-  [Logins](#logins) for why). Change the rest in the file: [The config](#the-config) and [git through valet](#git-through-valet) say how.
+  the git client may clone every public repository on github.com and push to none,
+  unless you add `--push` (below; [Logins](#logins) says why). Change the rest in the file: [The config](#the-config) and [git through valet](#git-through-valet) say how.
 - Keep the printed lines until you have pasted them: valet stores only the tokens'
   hashes, and can't show a token again.
 - To push from waos, add `--push <owner>/<repo>` to `--git`: the git client may then
@@ -497,15 +497,65 @@ For each further host, repeat the first line with its name.
 
 Public repositories need no login, so cloning and fetching them works with nothing
 secret in the client but the valet token. Private repositories and pushing need the
-host's login, and **valet doesn't hold one yet**: it passes on whatever login git sends.
+host's login. Let valet hold it: the client never sees it, and it is the only safe way
+in a sandbox such as waos.
 
-**In a sandbox such as waos, don't store a host login.** git would keep it in a file every
-program there can read, and an agent that reads it can use it directly, without valet
-and its rights, for example through the host's API. A push without the right is still
-refused by valet before the host asks for a login, so the rights hold as long as no login
-is stored. Logins held by valet, which the client never sees, are planned.
+**In a sandbox, don't store a host login.** git would keep it in a file every program
+there can read, and an agent that reads it can use it directly, without valet and its
+rights, for example through the host's API.
 
-**Outside a sandbox**, for git on your own machine, you can give git a login per host:
+#### Tokens held by valet
+
+A `[[git.credential]]` names a host's token, the repositories it is for and the clients
+that may use it:
+
+```toml
+[git]
+hosts = ["github.com"]
+
+[[client]]
+name = "waos-git"
+token_sha256 = "…"
+origins = ["https://waos.computer"]
+git_read = ["github.com/*"]
+git_push = ["github.com/you/scratch"]
+
+[[git.credential]]
+name = "github"                       # shown in messages and the access log
+repos = ["github.com/you/scratch", "github.com/you/private-*"]
+clients = ["waos-git"]
+token_file = "/Users/you/.config/valet/github.token"
+# username = "x-access-token"         # the default; see below
+```
+
+`valet init --git --push <owner>/<repo>` writes such a config for one repository.
+
+- **The token** is alone on one line in `token_file`, readable by you alone
+  (`chmod 600`), as for the OpenRouter key. valet reads it at start, and doesn't start
+  if it can't; a reload reads it again, and keeps the running tokens if it can't. On
+  GitHub, make a fine-grained token limited to those repositories, with "Contents: Read
+  and write" to push or "Read-only" to read. valet never shows the token: not in a
+  response, a message or the log.
+- **Where it goes.** valet sends the token, as the host's login, on a request by a
+  client named in `clients` to a repository in `repos`, and only once the client's own
+  `git_read` or `git_push` allows the request. A broad `git_read` such as
+  `github.com/*` doesn't open every repository the token can read, and a client that
+  isn't named never gets it. If several credentials fit, the first in the file is used.
+  The access log's `credential` field names the one sent, or `-`.
+- **A client named in a credential never sends its own login**, on any repository:
+  valet drops it. On a repository no credential covers, the host gets no login at all,
+  so the client reaches public repositories only. When the host then wants a login,
+  valet answers 502 with a `valet:` line instead of passing on the 401, so git doesn't
+  ask for one (see [When something doesn't work](#when-something-doesnt-work)).
+- **`username`** is sent with the token. GitHub and Gitea take any, so the default
+  `x-access-token` does; GitLab wants `oauth2`; Bitbucket wants your user name.
+- A client named in no credential works as without one: valet passes on whatever login
+  its git sends.
+
+#### Outside a sandbox
+
+For git on your own machine, you can also let git hold a login per host, with a client
+named in no credential:
 
 ```sh
 git config --global credential.http://127.0.0.1:8080/git/github.com.helper "store --file=$HOME/.git-credentials-github.com"
@@ -532,8 +582,6 @@ valet never logs a login, the `X-Valet-Token` header, a request's query or its b
 - **No redirect to another host.** A repository moved within its host is followed; one
   that now lives on another host is refused with the new host's name, so you can use that
   URL instead.
-- **No login of its own yet.** A login comes from the client's git, so the client holds
-  it; in a sandbox, that means no private repositories and no pushing for now.
 
 ### Time limits
 
@@ -557,11 +605,13 @@ valet reads and checks both exactly as at startup, then switches over:
 
 - **Takes effect at once, for new requests:** `[[client]]` tables (added, removed,
   changed `models`, `extras`, `origins`, rates, git rights), `[cors]`, `[upstream]`,
-  `[git]` and the key. A reload may turn either service on or off. A removed client's token gets 401 on its next request; a stream it
+  `[git]` with its `[[git.credential]]` tables and their token files, and the key. A
+  reload may turn either service on or off. A removed client's token gets 401 on its next request; a stream it
   already has open runs to the end. Rate-limit counts carry over for clients that stay.
 - **Needs a restart:** `[[listen]]` and `[log]`. valet keeps the running ones and logs
   `a change to [[listen]] needs a restart` (or `[log]`) at `warn`.
-- **A file that doesn't load** (invalid config, unreadable key file) changes nothing:
+- **A file that doesn't load** (invalid config, unreadable key or token file) changes
+  nothing, the held tokens included:
   valet keeps serving with the config it has, and logs `reload failed` with the same
   message startup would print. The log line names the file and the setting that is
   wrong.
@@ -664,6 +714,7 @@ A page served from a loopback origin itself, such as the waos dev server on
 | What the client sees | Likely cause |
 |---|---|
 | `upstream.key_env looks like the key itself` (or `key_file`), or `<looks like a key; not shown>` in an error | The key was pasted into `valet.toml`. Put the key in a file or an environment variable and name that in the config (step 3 of the quick start); valet never repeats the key in a message |
+| `token file … (git.credential "…")` at startup, or in a `reload failed` line | A held token's file is missing, readable by others (`chmod 600`), empty, or holds more than the token on one line |
 | `reload failed; keeping the running config` in valet's log | The edited config or key file doesn't load; the line names the file and the setting. valet still serves with the config it had. Fix the file and reload again |
 | `a change to [[listen]] needs a restart` (or `[log]`) in valet's log | Those tables don't reload; the rest of the file did. Restart valet for them to take effect |
 | Nothing answers on valet's port, valet run as a service | valet didn't start: its log (`~/Library/Logs/valet.log`, or `journalctl --user -u valet`) has the `valet: …` startup error, such as a config key that is wrong or a key file it can't read. `launchctl print gui/$(id -u)/local.valet` shows the last exit code |
@@ -699,7 +750,9 @@ git prints valet's reason after `remote: valet:`:
 | `too many git requests; try again in <n> s` | The client used up its `git_requests_per_minute` |
 | `<host> redirects to another host, <other>; use that URL instead` | The repository moved to another host; clone it from there (the host must be listed) |
 | `cannot reach <host>` (502), or `<host> did not answer in time` (504) | The host is down or unreachable, or nothing moved for 120 s |
-| A login prompt, or `Authentication failed`, without `valet:` | The repository is private, or the client may push: the host wants a login, which valet doesn't hold yet (see [Logins](#logins)). With a helper outside a sandbox, the stored token is wrong, expired or without access; correct it in `~/.git-credentials-<host>` |
+| `<host> refused the login of credential <name>; check its token_file` (502) | The held token is wrong, expired, revoked or without access to the repository, or `username` doesn't suit the host. Put a working token in the file and reload |
+| `<host> wants a login for <repo>, and no [[git.credential]] covers it for this client` (502) | The repository is private, or it is a push, and the client is named in a credential whose `repos` don't cover it. Add the repository to that credential's `repos`, or a credential for it |
+| A login prompt, or `Authentication failed`, without `valet:` | The repository is private, or it is a push, and the client is named in no `[[git.credential]]`: the host wants a login (see [Logins](#logins)). With a helper outside a sandbox, the stored token is wrong, expired or without access; correct it in `~/.git-credentials-<host>` |
 | A browser page's git gets a network error, nothing in valet's log | As for models: Chrome's loopback permission, or the page's origin isn't in `[cors].origins` |
 
 ## Versions

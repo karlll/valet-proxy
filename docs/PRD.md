@@ -2,7 +2,7 @@
 
 Dec 3, 2026 · @Karl · v3: review decisions D1–D15 folded in (see [`architecture.md`](architecture.md) § 5); milestones moved to [`PLAN.md`](PLAN.md)
 
-*v4 (2026-12-27): git as a second service beside inference (D41–D52 in [`architecture.md`](architecture.md) § 5). Built in M5 (2026-12-28), except git tokens held by valet (F28, S17), which are M6 in [`PLAN.md`](PLAN.md).*
+*v4 (2026-12-27): git as a second service beside inference (D41–D52 in [`architecture.md`](architecture.md) § 5). Built in M5 (2026-12-28); git tokens held by valet (F28, S17) in M6.*
 
 *v2: loopback by default, browser clients (CORS), local clients; named valet-proxy.*
 
@@ -76,8 +76,8 @@ The proxy runs on a trusted host; the clients are the untrusted side. An agent i
 | Agent runs up spend with its proxy token | Per-token model allowlist (covering `models` and paid extras) and rate limit; tokens are revocable; a credit limit on the OpenRouter key caps total spend |
 | Agent steers the proxy to another host (SSRF) | Inference: the upstream host is fixed in config; clients cannot supply URLs or host headers. Git: the client names the host, so it must be on the configured list, over `https:`, and resolve to a public address, checked on the address connected to (S13) |
 | Agent sends private code out, or damages a repository | Reading and pushing are separate rights per client, by repository (F22). An agent that may read private code and push anywhere can still leak it, so push rights should name single repositories |
-| A git login reaches the wrong host | Redirects to another host are refused (S14). git sees every host behind valet as one, `127.0.0.1:8080`, so by default it sends one host's stored login to another. The documented setup gives each host its own credential helper (D52), for git outside a sandbox only; valet cannot enforce it, and M6 removes the need |
-| Agent reads the git host's token | While git sends its own login, the token is in the client's environment and valet's limits can be bypassed with it. Tokens held by valet (F28, *(planned, M6)*) close this |
+| A git login reaches the wrong host | Redirects to another host are refused (S14). git sees every host behind valet as one, `127.0.0.1:8080`, so by default it sends one host's stored login to another. With tokens held by valet (F28) git stores no login, and valet sends each token only to its own host's repositories (D54). Outside a sandbox, the documented setup gives each host its own credential helper (D52); valet cannot enforce that |
+| Agent reads the git host's token | Tokens held by valet (F28) never reach the client, and a client named in a credential never sends a login of its own (D55). A client whose git sends its own login holds the token, and valet's limits can be bypassed with it, so that is for git outside a sandbox only |
 | Other devices on the LAN use the proxy | Default listener is loopback only; any other listener is named explicitly; a token is required on every request |
 | Token sniffed on the LAN | Loopback never leaves the machine; LAN listeners can use TLS; VMs can use a bridge or a Unix socket |
 | **Another web page in the user's browser calls the proxy** | It has no token. Requests with an `Origin` not on the list are refused with 403, and preflights from it get no CORS approval, so the browser never shows it a response |
@@ -115,19 +115,19 @@ The proxy accepts OpenAI-style requests with a proxy token, replaces the token w
 | F18 | Reload tokens, origins and the key on SIGHUP without a restart | Could |
 | F19 | Serve `POST /v1/embeddings` | Could |
 
-**Git relay** (v4). F6 and F9 above apply to inference only; git has its own rules here. F20–F27 are built (M5); F28 is *(planned, M6)* (D42).
+**Git relay** (v4). F6 and F9 above apply to inference only; git has its own rules here. F20–F27 are built in M5, F28 in M6 (D42).
 
 | ID | Requirement | Priority |
 | --- | --- | --- |
 | F20 | Inference and git are each on only if configured (`[upstream]`, `[git]`); at least one must be. The paths of a service that is off return 404 (D41) | Must |
 | F21 | Relay git's smart HTTP requests under `/git/<host>/<repository path>`: `GET …/info/refs?service=git-upload-pack` or `git-receive-pack`, `POST …/git-upload-pack` and `POST …/git-receive-pack`. Nothing else (D43) | Must |
 | F22 | Per-client rights by repository: `git_read` and `git_push`, both empty by default. Push includes read (D44) | Must |
-| F23 | Authenticate git requests by the header `X-Valet-Token`, which is never forwarded. `Authorization` belongs to the git host and is passed on to it (D46) | Must |
+| F23 | Authenticate git requests by the header `X-Valet-Token`, which is never forwarded. `Authorization` belongs to the git host and is passed on to it, except from a client named in a held token's `clients` (D46, D55) | Must |
 | F24 | Stream both directions without holding a pack in memory; end the upstream request when the client goes away (D47) | Must |
 | F25 | Refusals are `text/plain`, which git shows to its user, and say which rule refused: token, host, repository or right. valet itself never answers 401 on git paths, because git would then ask for a login (D48) | Must |
 | F26 | Rate-limit git separately from inference, with its own allowance per client (D49) | Must |
 | F27 | `valet init` writes a first config for inference, git or both, never over an existing file, and prints each token once with the settings to paste into the client (D50) | Should |
-| F28 | *(planned, M6)* Hold git hosts' tokens in valet and add them to matching requests, so that clients never have them (D51) | Should |
+| F28 | Hold git hosts' tokens in valet and add them to matching requests, so that clients never have them (D51) | Should |
 
 **Token exchange.** Proxy tokens are random strings of at least 32 bytes, generated by `valet token new <name>`, which prints the token once and stored in config as hashes. The OpenRouter key is read from exactly one source named in config: `key_env` (an environment variable) or `key_file` (a file that must have mode `0600`), with no fallback chain; the macOS Keychain (`keychain`) follows in a later milestone (D13).
 
@@ -216,7 +216,7 @@ The key must not be recoverable from anything a client can see: responses, error
 - **S14.** A redirect from a git host is handed back to the client as a valet URL only if it stays on the same host, and the new request passes every check again. A redirect to another host is refused: the browser sees one origin, valet, and would send the login along.
 - **S15.** The git code never has access to the OpenRouter key: it has its own forwarder and HTTP client. The key-leak test covers every git path.
 - **S16.** Never log or store `X-Valet-Token` or a git login; never log the query or body of a git request.
-- **S17.** *(planned, M6)* Git tokens held by valet (F28) follow S1, S4 and S10 like the OpenRouter key.
+- **S17.** Git tokens held by valet (F28) follow S1, S4 and S10 like the OpenRouter key.
 
 ## Non-functional requirements and configuration
 
