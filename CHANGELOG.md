@@ -21,6 +21,9 @@ the version covers.
   502 with a `valet:` line naming the credential (or saying none covers the
   repository), without `WWW-Authenticate`, so git does not ask for a login. Clients
   named in no credential work as before. The access log has a `credential` field.
+- When a git host answers a held token with 403, as GitHub does for a revoked or deleted
+  token on a push, valet passes the 403 on and logs `git host forbade a request with the
+  held login` at `warn`, naming the credential.
 - `valet init --git --push <owner>/<repo>` lets the git client push to that repository
   on github.com with a token valet holds: it adds `git_push` and a `[[git.credential]]`
   whose `token_file` is `github.token` next to the config, and prints how to create a

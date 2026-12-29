@@ -220,6 +220,18 @@ pub async fn forward(
         .into_response();
     }
 
+    // GitHub answers a revoked or deleted token's push with 403, not 401, so the rule
+    // above does not catch it; the 403 passes, and the log names the credential (#55).
+    if status == StatusCode::FORBIDDEN
+        && let Some(name) = login.credential()
+    {
+        tracing::warn!(
+            host = r.host,
+            credential = name,
+            "git host forbade a request with the held login; its token may be revoked or lack access"
+        );
+    }
+
     let mut resp = Response::builder().status(status);
     for name in FROM_HOST {
         for value in upstream.headers().get_all(&name) {

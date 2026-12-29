@@ -2,7 +2,8 @@
 //! credential's login, never the client's own for a client named in a credential, and
 //! turns the host's 401 for such a client into a 502. The fake host is `git.test:<port>`
 //! on loopback, reached by `http:`; its behaviour is chosen by the repository's owner:
-//! `open/…` answers 200, `auth/…` 401 with `WWW-Authenticate`.
+//! `open/…` answers 200, `auth/…` 401 with `WWW-Authenticate`, `deny/…` 403 as GitHub
+//! does for a deleted token.
 
 mod common;
 
@@ -64,6 +65,11 @@ async fn spawn_host() -> Host {
                     .status(401)
                     .header("www-authenticate", "Basic realm=\"GitHub\"")
                     .body(Body::from("login, please"))
+                    .unwrap(),
+                Some("deny") => Response::builder()
+                    .status(403)
+                    .header("content-type", "text/plain")
+                    .body(Body::from("Write access to repository not granted.\n"))
                     .unwrap(),
                 _ => Response::builder().status(404).body(Body::empty()).unwrap(),
             }
@@ -127,7 +133,7 @@ async fn setup(test: &str) -> Setup {
             "origins = [{WAOS:?}]\nmodels = [\"*\"]\ngit_read = [\"{name}/*\"]"
         ),
         extra: format!(
-            "\n[[git.credential]]\nname = \"held\"\nrepos = [\"{name}/open/mine\", \"{name}/auth/mine\"]\n\
+            "\n[[git.credential]]\nname = \"held\"\nrepos = [\"{name}/open/mine\", \"{name}/auth/mine\", \"{name}/deny/mine\"]\n\
              clients = [\"test\"]\ntoken_file = \"{}\"\n",
             token_file.display()
         ),
@@ -260,5 +266,30 @@ async fn the_access_log_names_the_credential() {
         line("open/other").contains("credential=\"-\""),
         "{}",
         line("open/other")
+    );
+}
+
+/// #55: GitHub answers a deleted token with 403, which passes unchanged (D56 is for 401);
+/// the log names the credential, and only for a held login.
+#[tokio::test(flavor = "current_thread")]
+async fn a_403_for_a_held_login_passes_and_is_logged() {
+    let logs = capture_logs();
+    let s = setup("deny").await;
+    let r = s.v.send(as_test(&refs(&s.name, "deny/mine"))).await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    assert_eq!(r.text(), "Write access to repository not granted.\n");
+    assert_eq!(s.last_login().as_deref(), Some(HELD_BASIC));
+    let r = s.v.send(as_browser(&refs(&s.name, "deny/mine"))).await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("forbade a request with the held login"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("credential=\"held\""), "{}", lines[0]);
+    assert!(
+        !text.contains(HELD) && !text.contains(&HELD_BASIC[6..]),
+        "{text}"
     );
 }

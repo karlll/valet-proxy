@@ -146,7 +146,9 @@ the host, with valet's `User-Agent`, and only `relay::FROM_HOST` comes back.
 client's own for `PassThrough`, the held one for `Held`, none for `None`. For `Held`
 and `None`, a 401 from the host is a 502 without `WWW-Authenticate` (D56):
 `GitError::login_refused` names the host and the credential, `GitError::no_login` the
-host and the repository. The access log's `credential` field names the credential
+host and the repository. A 403 for `Held` passes unchanged, but is logged at `warn` with
+the credential's name: GitHub answers a revoked or deleted token's push with 403, not
+401 (found in M6's demo; D56 stays). The access log's `credential` field names the credential
 whose login was sent, or `-`. The request body is passed
 on as it arrives, with its length when it has one. A watchdog beside the send cuts the
 request when no piece of the body has gone on for `stream_idle`, whichever side stalls,
