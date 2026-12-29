@@ -9,14 +9,16 @@ use valet_proxy::config::LogFormat;
 use valet_proxy::{AppState, config, init, key, token};
 
 const USAGE: &str = "usage: valet [--config <path>]
-       valet init [--git] [--openrouter] [--config <path>]
+       valet init [--git [--push <owner>/<repo>]] [--openrouter] [--config <path>]
        valet token new <name>
 
 Commands:
   (none)            run the proxy
   init              write a first config, for waos: --git for the git relay to
                     github.com, --openrouter for inference, or both. Never changes an
-                    existing file; prints each token once, with the settings to paste
+                    existing file; prints each token once, with the settings to paste.
+                    --push lets the git client push to that repository on github.com
+                    with a token valet holds, in a file init names but never writes
   token new <name>  make a proxy token for a client called <name>; prints the token
                     once and the [[client]] block to add to valet.toml
 
@@ -96,6 +98,7 @@ fn parse_init_args(mut args: impl Iterator<Item = String>) -> Result<Command, St
     let mut services = init::Services {
         git: false,
         openrouter: false,
+        push: None,
     };
     let mut config = None;
     while let Some(arg) = args.next() {
@@ -103,6 +106,10 @@ fn parse_init_args(mut args: impl Iterator<Item = String>) -> Result<Command, St
             "-h" | "--help" => return Ok(Command::Help),
             "--git" => services.git = true,
             "--openrouter" => services.openrouter = true,
+            "--push" => {
+                let repo = args.next().ok_or("--push needs owner/repo")?;
+                services.push = Some(repo);
+            }
             "--config" => {
                 let path = args.next().ok_or("--config needs a path")?;
                 config = Some(PathBuf::from(path));
@@ -110,6 +117,8 @@ fn parse_init_args(mut args: impl Iterator<Item = String>) -> Result<Command, St
             other => {
                 if let Some(path) = other.strip_prefix("--config=") {
                     config = Some(PathBuf::from(path));
+                } else if let Some(repo) = other.strip_prefix("--push=") {
+                    services.push = Some(repo.to_owned());
                 } else {
                     return Err(format!("unknown init argument {other:?}\n\n{USAGE}"));
                 }
@@ -121,6 +130,12 @@ fn parse_init_args(mut args: impl Iterator<Item = String>) -> Result<Command, St
             "init needs --git, --openrouter or both, for the services to set up\n\n{USAGE}"
         ));
     }
+    if let Some(repo) = &services.push {
+        if !services.git {
+            return Err(format!("--push needs --git\n\n{USAGE}"));
+        }
+        init::check_push(repo).map_err(|e| format!("{e}\n\n{USAGE}"))?;
+    }
     Ok(Command::Init { services, config })
 }
 
@@ -131,7 +146,7 @@ fn init_config(services: init::Services, config: Option<PathBuf>) -> Result<(), 
         Some(p) => init::absolute(p)?,
         None => default_config_path()?,
     };
-    let plan = init::plan(services, &path, explicit);
+    let plan = init::plan(&services, &path, explicit);
     init::write(&path, &plan)?;
     print!("{}", plan.message);
     Ok(())

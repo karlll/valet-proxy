@@ -21,6 +21,10 @@ the version covers.
   502 with a `valet:` line naming the credential (or saying none covers the
   repository), without `WWW-Authenticate`, so git does not ask for a login. Clients
   named in no credential work as before. The access log has a `credential` field.
+- `valet init --git --push <owner>/<repo>` lets the git client push to that repository
+  on github.com with a token valet holds: it adds `git_push` and a `[[git.credential]]`
+  whose `token_file` is `github.token` next to the config, and prints how to create a
+  fine-grained token and store it with `chmod 600`. It never reads or writes the token.
 - Error and log messages that quote config text or an HTTP client error now hide git
   hosts' tokens too (GitHub `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`,
   GitLab `glpat-`, Bitbucket `ATBB`), as they hide OpenRouter keys; a failed reload's

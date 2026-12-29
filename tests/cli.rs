@@ -791,6 +791,71 @@ fn init_without_a_service_exits_1_naming_the_flags() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+/// D60: `--push` needs `--git` and one repository, `owner/repo`; a refusal writes nothing.
+#[test]
+fn init_push_usage_errors_exit_1() {
+    let home = init_home("push-usage");
+    for (args, said) in [
+        (
+            &["init", "--openrouter", "--push", "octo/site"][..],
+            "--push needs --git",
+        ),
+        (&["init", "--git", "--push", "octo/*"], "owner/repo"),
+        (&["init", "--git", "--push=octo"], "owner/repo"),
+        (
+            &["init", "--git", "--push", "github.com/octo/site"],
+            "owner/repo",
+        ),
+        (&["init", "--git", "--push"], "--push needs owner/repo"),
+    ] {
+        let out = valet().args(args).env("HOME", &home).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
+    assert!(files_under(&home).is_empty());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// D60: `init --git --push` writes a config that loads, names the token file next to it
+/// and never creates it; valet then refuses to start until the file is there (S10).
+#[cfg(unix)]
+#[test]
+fn init_push_names_the_token_file_and_never_writes_it() {
+    let home = init_home("push");
+    let out = valet()
+        .args(["init", "--git", "--push=octo/site"])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dir = home.join(".config/valet");
+    let token_file = dir.join("github.token");
+    let c = config::load(&dir.join("valet.toml")).unwrap();
+    let cred = &c.git.as_ref().unwrap().credential;
+    assert_eq!(cred.len(), 1);
+    assert_eq!(cred[0].token_file, token_file);
+    assert_eq!(c.client[0].git_push, ["github.com/octo/site"]);
+    assert!(!token_file.exists());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("chmod 600 {}", token_file.display())),
+        "{stdout}"
+    );
+
+    let out = valet().env("HOME", &home).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot read token file"), "{stderr}");
+    std::fs::remove_dir_all(&home).ok();
+}
+
 /// D23, D50: an existing config is never changed, and no token is printed for it.
 #[test]
 fn init_leaves_an_existing_file_as_it_was() {

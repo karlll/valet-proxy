@@ -123,6 +123,13 @@ The client "waos-git" may clone and fetch every public repository on github.com.
   [Logins](#logins) for why). Change the rest in the file: [The config](#the-config) and [git through valet](#git-through-valet) say how.
 - Keep the printed lines until you have pasted them: valet stores only the tokens'
   hashes, and can't show a token again.
+- To push from waos, add `--push <owner>/<repo>` to `--git`: the git client may then
+  push to that one repository on github.com, with a GitHub token valet holds in
+  `github.token` next to the config. `valet init` never asks for the token or writes
+  the file; it says how to create a fine-grained token (Contents: Read and write, that
+  repository only) and store it with `chmod 600`. valet does not start until the file
+  is there. On other repositories the git client then sends no login at all, so it
+  can't read other private ones.
 - The file is readable by you alone, and its directory too. `valet init` never changes an
   existing config: if the file is there, it stops and changes nothing. `--config <path>`
   writes another file.
