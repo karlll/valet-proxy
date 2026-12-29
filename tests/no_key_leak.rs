@@ -489,15 +489,24 @@ const WEB_TOKEN: &str = "valet_LEAKTOKENMARK_web";
 const WRONG_TOKEN: &str = "valet_WRONGTOKENMARK";
 /// The fake host's login.
 const GIT_LOGIN: (&str, &str) = ("alice", "LOGINMARK-pa");
+/// The token valet holds for host h (M6), its only login, and the one a reload switches
+/// to, which h refuses. Both hold one marker.
+const HELD_TOKEN: &str = "HELDTOKENMARK-one";
+const HELD_RELOAD: &str = "HELDTOKENMARK-two";
+/// The client `held`, named in credential `h-token`.
+const HELD_CLIENT_TOKEN: &str = "valet_LEAKTOKENMARK_held";
 
-/// M5 T7 (#42): every git path and refusal, against a fake host running
-/// `git http-backend`. The OpenRouter key is in no git response, log line or request to
-/// the host; valet tokens and the host's login are in no log line; valet tokens in no
-/// request to the host.
+/// M5 T7 (#42), with M6 T4 (#52): every git path and refusal, against fake hosts running
+/// `git http-backend`, with a `[[git.credential]]` configured. The OpenRouter key is in
+/// no git response, log line or request to a host; valet tokens and the hosts' logins
+/// are in no response or log line; valet tokens in no request to a host. The held token
+/// reaches host h alone: no response, log line, reload error, request to host a or
+/// request to OpenRouter carries it, through reloads to another token and failed ones.
 #[tokio::test(flavor = "current_thread")]
 async fn git_secrets_leak_nowhere() {
     use common::git_host::*;
     use std::net::IpAddr;
+    use std::os::unix::fs::PermissionsExt;
 
     let logs = capture_logs_text_and_json();
     let root = temp_dir("leak-git");
@@ -506,6 +515,21 @@ async fn git_secrets_leak_nowhere() {
     bare_repo(&root, "private/s.git", "private\n");
     let host = spawn_git_host(&root, GIT_LOGIN).await;
     let a = format!("a.test:{}", host.port);
+    let root_h = temp_dir("leak-git-h");
+    bare_repo(&root_h, "pub/r.git", "h public\n");
+    bare_repo(&root_h, "pub/w.git", "h writable\n");
+    bare_repo(&root_h, "private/s.git", "h private\n");
+    let host_h = spawn_git_host(&root_h, ("x-access-token", HELD_TOKEN)).await;
+    let h = format!("h.test:{}", host_h.port);
+    let openrouter = spawn_upstream(Reply::Json(200, r#"{"id":"ok","choices":[]}"#.into())).await;
+    let files = temp_dir("leak-git-files");
+    let write_file = |name: &str, content: &str, mode: u32| {
+        let path = files.join(name);
+        std::fs::write(&path, content).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    };
+    let held_file = write_file("held.token", &format!("{HELD_TOKEN}\n"), 0o600);
     let dead = {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         format!("a.test:{}", l.local_addr().unwrap().port())
@@ -513,7 +537,7 @@ async fn git_secrets_leak_nowhere() {
 
     let loopback: IpAddr = "127.0.0.1".parse().unwrap();
     let lookup = move |n: &str| match n {
-        "a.test" => Ok(vec![loopback]),
+        "a.test" | "h.test" => Ok(vec![loopback]),
         "private.test" => Ok(vec!["10.0.0.1".parse().unwrap()]),
         _ => Err(std::io::Error::other("unknown")),
     };
@@ -534,8 +558,11 @@ async fn git_secrets_leak_nowhere() {
     let rights = format!(
         "git_read = [\"{a}/pub/*\", \"{a}/private/*\", \"{a}/old/*\", \"{a}/away/*\", \"{a}/silent/*\", \"{dead}/*\", \"private.test/*\"]\ngit_push = [\"{a}/pub/w\"]"
     );
-    let builder = ConfigBuilder {
-        git_hosts: vec![a.clone(), dead.clone(), "private.test".into()],
+    // `held` may read all of h and push to `pub/w`; `h-token` covers `private/s` and
+    // `pub/w`, so h's `private/x` wants a login no credential gives.
+    let builder_with = |token_file: &std::path::Path, credential_extra: &str| ConfigBuilder {
+        base_url: openrouter.base_url(),
+        git_hosts: vec![a.clone(), dead.clone(), "private.test".into(), h.clone()],
         extra: format!(
             r#"
 [[client]]
@@ -554,13 +581,30 @@ name = "web"
 token_sha256 = "{}"
 origins = ["{WAOS}"]
 {rights}
+
+[[client]]
+name = "held"
+token_sha256 = "{}"
+models = ["*"]
+git_read = ["{h}/*"]
+git_push = ["{h}/pub/w"]
+
+[[git.credential]]
+name = "h-token"
+repos = ["{h}/private/s", "{h}/pub/w"]
+clients = ["held"]
+token_file = {:?}
+{credential_extra}
 "#,
             sha(LEAK_TOKEN),
             sha(RATE_TOKEN),
-            sha(WEB_TOKEN)
+            sha(WEB_TOKEN),
+            sha(HELD_CLIENT_TOKEN),
+            token_file.display().to_string(),
         ),
         ..ConfigBuilder::default()
     };
+    let builder = builder_with(&held_file, "");
     let v = spawn_valet_git(&builder, short, http).await;
 
     let refs = |repo: &str, service: &str| format!("/git/{a}/{repo}/info/refs?service={service}");
@@ -569,6 +613,13 @@ origins = ["{WAOS}"]
     let git = |r: Req| r.header("X-Valet-Token", LEAK_TOKEN);
     let up = "git-upload-pack";
     let rp = "git-receive-pack";
+    let refs_h = |repo: &str, service: &str| format!("/git/{h}/{repo}/info/refs?service={service}");
+    let rpc_h = |repo: &str, service: &str| format!("/git/{h}/{repo}/{service}");
+    // `held`, with its own login for a, which valet must drop.
+    let held = |r: Req| {
+        r.header("X-Valet-Token", HELD_CLIENT_TOKEN)
+            .header("Authorization", &login)
+    };
     let cases: Vec<(&str, Req)> = vec![
         ("200 info/refs", git(Req::get(&refs("pub/r.git", up)))),
         (
@@ -708,11 +759,142 @@ origins = ["{WAOS}"]
             "401 git token on /v1",
             Req::post(CHAT, BODY).header("X-Valet-Token", LEAK_TOKEN),
         ),
+        // M6: the held token.
+        (
+            "200 held, info/refs",
+            held(Req::get(&refs_h("private/s.git", up))),
+        ),
+        (
+            "200 held, upload-pack",
+            held(Req::post(&rpc_h("private/s.git", up), "0000"))
+                .header("Content-Type", "application/x-git-upload-pack-request"),
+        ),
+        (
+            "200 held, info/refs for push",
+            held(Req::get(&refs_h("pub/w.git", rp))),
+        ),
+        (
+            "200 held, receive-pack",
+            held(Req::post(&rpc_h("pub/w.git", rp), "0000"))
+                .header("Content-Type", "application/x-git-receive-pack-request"),
+        ),
+        (
+            "200 held, not covered",
+            held(Req::get(&refs_h("pub/r.git", up))),
+        ),
+        (
+            "502 held, no credential covers it",
+            held(Req::get(&refs_h("private/x.git", up))),
+        ),
+        (
+            "403 held, may not push",
+            held(Req::get(&refs_h("private/s.git", rp))),
+        ),
+        (
+            "200 held, chat",
+            Req::post(CHAT, BODY).bearer(HELD_CLIENT_TOKEN),
+        ),
     ];
     let mut seen: Vec<(&str, Vec<u8>)> = Vec::new();
     for (name, req) in cases {
         seen.push((name, v.send(req).await.raw));
     }
+
+    // Reloads as SIGHUP runs them: to another token, which h refuses, and back; then
+    // ones that fail and keep the running token (D59).
+    let key_file = write_file("or.key", &format!("{TEST_KEY}\n"), 0o600);
+    let write_config = |name: &str, token_file: &std::path::Path, credential_extra: &str| {
+        let path = files.join(format!("{name}.toml"));
+        let text = ConfigBuilder {
+            key: format!("key_file = {:?}", key_file.display().to_string()),
+            ..builder_with(token_file, credential_extra)
+        }
+        .text(v.addr);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let private_s = || held(Req::get(&refs_h("private/s.git", up)));
+    let other = write_file("other.token", &format!("{HELD_RELOAD}\n"), 0o600);
+    let reloaded = v.state.reload_from_file(&write_config("other", &other, ""));
+    assert!(reloaded.is_ok(), "{reloaded:?}");
+    seen.push((
+        "502 held, refused after reload",
+        v.send(private_s()).await.raw,
+    ));
+    let reloaded = v
+        .state
+        .reload_from_file(&write_config("back", &held_file, ""));
+    assert!(reloaded.is_ok(), "{reloaded:?}");
+    seen.push(("200 held, after reload back", v.send(private_s()).await.raw));
+    // (case, config path, a fragment its error must have: the right failure was hit)
+    let failed: Vec<(&str, std::path::PathBuf, &str)> = vec![
+        (
+            "token file readable by others",
+            write_config("open", &write_file("open.token", HELD_RELOAD, 0o644), ""),
+            "must not be readable by group or others",
+        ),
+        (
+            "token file of two lines",
+            write_config(
+                "lines",
+                &write_file(
+                    "lines.token",
+                    &format!("{HELD_TOKEN}\n{HELD_RELOAD}\n"),
+                    0o600,
+                ),
+                "",
+            ),
+            "more than one line",
+        ),
+        (
+            "token not header-safe",
+            write_config(
+                "unsafe",
+                &write_file(
+                    "unsafe.token",
+                    &format!("{HELD_TOKEN}\u{1}{HELD_RELOAD}"),
+                    0o600,
+                ),
+                "",
+            ),
+            "cannot be sent in an HTTP header",
+        ),
+        (
+            "token file missing",
+            write_config("missing", &files.join("missing.token"), ""),
+            "cannot read token file",
+        ),
+        (
+            "token pasted into the config",
+            write_config("pasted", &held_file, &format!("token = {HELD_TOKEN:?}")),
+            "unknown field",
+        ),
+    ];
+    for (name, path, expected) in &failed {
+        let err = v
+            .state
+            .reload_from_file(path)
+            .expect_err("a reload that cannot load fails");
+        assert!(err.contains(expected), "{name}: {err}");
+        assert!(
+            !err.contains("HELDTOKENMARK") && !leaks(err.as_bytes()),
+            "{name}: {err}"
+        );
+    }
+    seen.push((
+        "200 held, after failed reloads",
+        v.send(private_s()).await.raw,
+    ));
+    std::fs::remove_dir_all(&files).ok();
+
+    let held_logins = [
+        basic("x-access-token", HELD_TOKEN),
+        basic("x-access-token", HELD_RELOAD),
+    ];
+    // A held token or its login, in any form valet could copy it.
+    let held_leaks = |text: &str| {
+        text.contains("HELDTOKENMARK") || held_logins.iter().any(|l| text.contains(&l[6..]))
+    };
 
     for (name, raw) in &seen {
         let text = String::from_utf8_lossy(raw);
@@ -729,6 +911,7 @@ origins = ["{WAOS}"]
             !text.contains("LOGINMARK") && !text.contains(&login[6..]),
             "{name} has the login:\n{text}"
         );
+        assert!(!held_leaks(&text), "{name} has the held token:\n{text}");
     }
     let moved =
         String::from_utf8_lossy(&seen.iter().find(|(n, _)| n.starts_with("301")).unwrap().1)
@@ -759,6 +942,66 @@ origins = ["{WAOS}"]
             !text.contains("TOKENMARK"),
             "the host received a valet token:\n{text}"
         );
+        assert!(!held_leaks(&text), "a received the held token:\n{text}");
+    }
+
+    // h got the held login, the reloaded one once, and never the client's own; nothing
+    // else of valet's.
+    let received_h = host_h.requests();
+    let auth = |r: &HostRequest| {
+        r.headers
+            .get("authorization")
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    let private_logins: Vec<Option<String>> = received_h
+        .iter()
+        .filter(|r| r.target.starts_with("/private/s.git/"))
+        .map(auth)
+        .collect();
+    let (one, two) = (Some(held_logins[0].clone()), Some(held_logins[1].clone()));
+    assert_eq!(
+        private_logins,
+        [one.clone(), one.clone(), two, one.clone(), one],
+        "h's logins for private/s, in order"
+    );
+    for r in &received_h {
+        let text = r.text();
+        if r.target.starts_with("/pub/r.git/") || r.target.starts_with("/private/x.git/") {
+            assert_eq!(auth(r), None, "{text}");
+        }
+        assert!(!leaks(text.as_bytes()), "h received the key:\n{text}");
+        assert!(
+            !text.contains("TOKENMARK"),
+            "h received a valet token:\n{text}"
+        );
+        assert!(
+            !text.contains("LOGINMARK") && !text.contains(&login[6..]),
+            "h received the client's login:\n{text}"
+        );
+        assert!(!text.contains("HELDTOKENMARK"), "{text}");
+    }
+
+    // OpenRouter got the chat with its key, and no git token or login.
+    let to_openrouter = openrouter.received();
+    assert_eq!(to_openrouter.len(), 1);
+    assert_eq!(
+        to_openrouter[0].header("authorization"),
+        Some(format!("Bearer {TEST_KEY}").as_str())
+    );
+    for r in &to_openrouter {
+        let mut text = format!("{} {}\n", r.method, r.path);
+        for (n, val) in &r.headers {
+            text += &format!("{n}: {val}\n");
+        }
+        text += &String::from_utf8_lossy(&r.body);
+        assert!(
+            !held_leaks(&text),
+            "OpenRouter received the held token:\n{text}"
+        );
+        assert!(
+            !text.contains("TOKENMARK") && !text.contains("LOGINMARK"),
+            "{text}"
+        );
     }
 
     let log = logs.text();
@@ -772,7 +1015,12 @@ origins = ["{WAOS}"]
         "logs were not captured at trace level in both formats ({text_lines} text, {json_lines} JSON):\n{log}"
     );
     assert!(log.contains("git"), "{log}");
+    let count = |needle: &str| log.lines().filter(|l| l.contains(needle)).count();
+    assert_eq!(count("config reloaded"), 2 * 2, "{log}");
+    assert_eq!(count("reload failed"), 2 * failed.len(), "{log}");
+    assert!(count("credential=\"h-token\"") >= 2 * 4, "{log}");
     for line in log.lines() {
+        assert!(!held_leaks(line), "log line has the held token: {line}");
         assert!(!leaks(line.as_bytes()), "log line leaks the key: {line}");
         assert!(
             !line.contains("TOKENMARK"),
@@ -784,6 +1032,7 @@ origins = ["{WAOS}"]
         );
     }
     std::fs::remove_dir_all(&root).ok();
+    std::fs::remove_dir_all(&root_h).ok();
     println!(
         "{} git scenarios, {text_lines} text and {json_lines} JSON log lines, no leaks",
         seen.len()

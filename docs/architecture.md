@@ -262,7 +262,10 @@ and an idle cut included; from M2 the client-origin, model and extra 403s, the p
 through `Host: host.docker.internal:<port>`, a reload to another key and reloads that
 fail on the key or the config; from M5 every git path and refusal, where it also checks
 that no request to a git host carries the key or the valet token, and no log line the
-token or the git login) and every `trace`-level log line for it, written in both log
+token or the git login; from M6, with a `[[git.credential]]` configured, the held
+client's paths, both 502s, a reload to another token and reloads that fail on a token
+file or the config, where it also checks that the held token reaches its own host only:
+no response, log line, reload error, other host or request to OpenRouter) and every `trace`-level log line for it, written in both log
 formats. The config can hold a key by mistake, and error messages quote config
 text: those messages pass through `key::redact_keys`, and a `key_env`, `key_file` or
 `token_file` that is itself a key is refused without being repeated (D39). A key-like

@@ -4,8 +4,12 @@
 //! prints, and one credential helper per host for git outside a sandbox (D52). No test
 //! uses the internet.
 //!
+//! A third host, c, accepts only a token valet holds (M6, D53–D56); git has no login
+//! for it.
+//!
 //! Every test ends with [`E2e::assert_no_leaks`]: the OpenRouter key is in no git output
-//! and no request to a host, and the valet token in no request to a host.
+//! and no request to a host, the valet tokens in no request to a host, and the held
+//! token in no git output and no request to a or b.
 
 mod common;
 
@@ -25,13 +29,28 @@ const E2E_TOKEN_SHA256: &str = "bbdfc16a8f6874a4a142095b882c3721d4687537a6bfca7d
 /// Host a's login, stored in a's credential helper only.
 const LOGIN: (&str, &str) = ("alice", "LOGINMARK-pa");
 
+/// The token valet holds for c, in `[[git.credential]] c-token`, and c's only login.
+const HELD: &str = "HELDTOKENMARK-c-0001";
+/// The client `held`'s valet token; `held` is named in `c-token`.
+const HELD_CLIENT_TOKEN: &str = "valet_E2ETOKENMARK_held";
+
+fn sha256(text: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 struct E2e {
     v: TestValet,
     a: GitHost,
     b: GitHost,
-    /// `a.test:<port>` and `b.test:<port>`, as in `[git].hosts`.
+    c: GitHost,
+    /// `a.test:<port>`, `b.test:<port>` and `c.test:<port>`, as in `[git].hosts`.
     an: String,
     bn: String,
+    cn: String,
     /// git's `HOME`, set up with the right token.
     home: PathBuf,
     /// Where tests clone to.
@@ -49,6 +68,9 @@ impl Drop for E2e {
 
 /// Two hosts, each with `pub/r.git` and `private/s.git`; a also has `pub/w.git`, the
 /// only repository the client `e2e` may push to. `e2e` may read everything on both.
+/// c has `private/w.git` and `private/s.git`, and wants valet's held token for both;
+/// `held` may read all of c and push to `private/w` only, and `c-token` covers all of
+/// `private/`.
 async fn setup() -> E2e {
     let dir = temp_dir("git-e2e");
     let (ra, rb) = (dir.join("a"), dir.join("b"));
@@ -57,20 +79,31 @@ async fn setup() -> E2e {
     bare_repo(&ra, "private/s.git", "a private\n");
     bare_repo(&rb, "pub/r.git", "b public\n");
     bare_repo(&rb, "private/s.git", "b private\n");
+    let rc = dir.join("c");
+    bare_repo(&rc, "private/w.git", "c writable\n");
+    bare_repo(&rc, "private/s.git", "c private\n");
     let a = spawn_git_host(&ra, LOGIN).await;
     let b = spawn_git_host(&rb, ("bob", "pb")).await;
+    let c = spawn_git_host(&rc, ("x-access-token", HELD)).await;
     let (an, bn) = (format!("a.test:{}", a.port), format!("b.test:{}", b.port));
+    let cn = format!("c.test:{}", c.port);
+    let token_file = dir.join("c.token");
+    std::fs::write(&token_file, format!("{HELD}\n")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     let loopback: IpAddr = "127.0.0.1".parse().unwrap();
     let lookup = move |n: &str| match n {
-        "a.test" | "b.test" => Ok(vec![loopback]),
+        "a.test" | "b.test" | "c.test" => Ok(vec![loopback]),
         _ => Err(std::io::Error::other("unknown")),
     };
     let timeouts = Timeouts::default();
     let http =
         valet_proxy::git::connect::test_client(timeouts.connect, Arc::new(lookup), vec![loopback]);
     let builder = ConfigBuilder {
-        git_hosts: vec![an.clone(), bn.clone()],
+        git_hosts: vec![an.clone(), bn.clone(), cn.clone()],
         extra: format!(
             r#"
 [[client]]
@@ -78,7 +111,21 @@ name = "e2e"
 token_sha256 = "{E2E_TOKEN_SHA256}"
 git_read = ["{an}/*", "{bn}/*"]
 git_push = ["{an}/pub/w"]
-"#
+
+[[client]]
+name = "held"
+token_sha256 = "{held_sha}"
+git_read = ["{cn}/*"]
+git_push = ["{cn}/private/w"]
+
+[[git.credential]]
+name = "c-token"
+repos = ["{cn}/private/*"]
+clients = ["held"]
+token_file = {token_file:?}
+"#,
+            held_sha = sha256(HELD_CLIENT_TOKEN),
+            token_file = token_file.display().to_string(),
         ),
         ..ConfigBuilder::default()
     };
@@ -91,8 +138,10 @@ git_push = ["{an}/pub/w"]
         v,
         a,
         b,
+        c,
         an,
         bn,
+        cn,
         home: home.clone(),
         work,
         dir,
@@ -111,7 +160,7 @@ git_push = ["{an}/pub/w"]
 
 impl E2e {
     /// Set up a `HOME` for git with `token`, by the lines `valet init` prints, once per
-    /// host.
+    /// host. c gets no credential helper: its login is valet's to send.
     fn configure(&self, home: &Path, token: &str) {
         std::fs::create_dir_all(home).unwrap();
         let valet = format!("http://{}", self.v.addr);
@@ -153,6 +202,10 @@ impl E2e {
                 ),
             ]);
         }
+        global(&[
+            &format!("url.{valet}/git/{}/.insteadOf", self.cn),
+            &format!("https://{}/", self.cn),
+        ]);
     }
 
     /// Run git with `home` as its `HOME`, in `dir`, never prompting.
@@ -193,7 +246,21 @@ impl E2e {
             !printed.contains(TEST_KEY) && !printed.contains("VALETTESTKEY"),
             "git printed the key:\n{printed}"
         );
+        let held = basic("x-access-token", HELD);
+        assert!(
+            !printed.contains("HELDTOKENMARK") && !printed.contains(&held[6..]),
+            "git printed the held token:\n{printed}"
+        );
         for (name, host) in [("a", &self.a), ("b", &self.b)] {
+            for r in host.requests() {
+                let text = r.text();
+                assert!(
+                    !text.contains("HELDTOKENMARK") && !text.contains(&held[6..]),
+                    "{name} received c's token:\n{text}"
+                );
+            }
+        }
+        for (name, host) in [("a", &self.a), ("b", &self.b), ("c", &self.c)] {
             for r in host.requests() {
                 let text = r.text();
                 assert!(
@@ -441,4 +508,73 @@ async fn one_helper_for_all_of_valet_sends_as_login_to_b() {
             .is_some_and(|v| v == login.as_str())),
         "with one helper for all of valet, b receives a's login"
     );
+}
+
+/// M6 T4 (#52): git has no login for c, and its push works because valet sends the held
+/// token. A push to a repository the token reaches, but `held` may not push to, is
+/// refused by valet, before c.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_with_a_held_token() {
+    let e = setup().await;
+    let home = e.dir.join("held-home");
+    e.configure(&home, HELD_CLIENT_TOKEN);
+    let url = format!("https://{}/private/w.git", e.cn);
+    ok(&e.git_in(&home, &e.work, &["clone", "-q", &url, "cw"]).await);
+    let clone = e.work.join("cw");
+    assert_eq!(read(&clone.join("README")), "c writable\n");
+    std::fs::write(clone.join("PUSHED"), "with the held token\n").unwrap();
+    ok(&e.git_in(&home, &clone, &["add", "PUSHED"]).await);
+    ok(&e
+        .git_in(&home, &clone, &["commit", "-q", "-m", "pushed"])
+        .await);
+    ok(&e
+        .git_in(&home, &clone, &["push", "-q", "origin", "main"])
+        .await);
+    let shown = git_ok(&e.c.root.join("private/w.git"), &["show", "main:PUSHED"]);
+    assert_eq!(shown, "with the held token\n");
+    let held = basic("x-access-token", HELD);
+    assert!(
+        e.c.requests()
+            .iter()
+            .any(|r| r.target == "/private/w.git/git-receive-pack"
+                && r.headers
+                    .get("authorization")
+                    .is_some_and(|v| v == held.as_str())),
+        "c received the held token with the push"
+    );
+
+    // `c-token` covers private/s, but `held` may only read it.
+    let url = format!("https://{}/private/s.git", e.cn);
+    ok(&e.git_in(&home, &e.work, &["clone", "-q", &url, "cs"]).await);
+    let clone = e.work.join("cs");
+    std::fs::write(clone.join("X"), "x\n").unwrap();
+    ok(&e.git_in(&home, &clone, &["add", "X"]).await);
+    ok(&e.git_in(&home, &clone, &["commit", "-q", "-m", "x"]).await);
+    let err = failed(
+        &e.git_in(&home, &clone, &["push", "-q", "origin", "main"])
+            .await,
+    );
+    assert!(
+        err.contains(&format!(
+            "remote: valet: held may not push to {}/private/s.git",
+            e.cn
+        )),
+        "{err}"
+    );
+    let r =
+        e.v.send(
+            Req::get(&format!(
+                "/git/{}/private/s.git/info/refs?service=git-receive-pack",
+                e.cn
+            ))
+            .header("X-Valet-Token", HELD_CLIENT_TOKEN),
+        )
+        .await;
+    assert_eq!(r.status, 403, "{}", r.text());
+    assert!(
+        e.c.requests().iter().all(
+            |r| !(r.target.starts_with("/private/s.git/") && r.target.contains("receive-pack"))
+        ),
+    );
+    e.assert_no_leaks();
 }
